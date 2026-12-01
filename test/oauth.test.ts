@@ -1,6 +1,7 @@
 // Upstream sign-in against a fake OAuth-protected MCP server: Connect from
 // the admin page, the provider redirect, the callback, using the tokens,
-// refreshing them, "needs sign-in" when refresh fails, and Disconnect.
+// refreshing them, a refresh that fails for a moment, "needs sign-in" when
+// refresh is refused, and Disconnect.
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -168,7 +169,26 @@ describe("upstream OAuth sign-in", () => {
     await Promise.all(clients.map((client) => client.close()));
   });
 
-  it("marks the upstream as needing sign-in when refresh fails, and keeps the others going", async () => {
+  it("keeps the sign-in when a refresh fails for a moment, and refreshes on the next call", async () => {
+    const client = await legacyClient(gateway, "codex");
+    const refreshes = fake.stats.refreshes;
+    // A 503 page from the token endpoint, then an OAuth error that isn't about the grant.
+    for (const error of [undefined, "temporarily_unavailable"]) {
+      fake.expireAccessTokens();
+      fake.failRefreshes(1, error);
+      const failed = await client.callTool({ name: "secure__echo", arguments: { text: "x" } });
+      assert.equal(failed.isError, true);
+      assert.doesNotMatch(textOf(failed), /needs signing in/);
+      assert.notEqual(gateway.manager.get("secure")?.state, "needs_sign_in");
+      assert.ok(JSON.parse(readFileSync(tokenFile(), "utf8")).tokens[fake.origin].refresh_token, "kept the refresh token");
+      assert.equal(textOf(await client.callTool({ name: "secure__echo", arguments: { text: "again" } })), "oauth echo: again");
+    }
+    assert.equal(fake.stats.refreshes, refreshes + 2);
+    assert.equal(gateway.manager.get("secure")?.state, "ready");
+    await client.close();
+  });
+
+  it("marks the upstream as needing sign-in when refresh is refused, and keeps the others going", async () => {
     fake.expireAccessTokens();
     fake.revokeRefreshTokens();
     const client = await legacyClient(gateway, "codex");

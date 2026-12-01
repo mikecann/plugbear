@@ -318,6 +318,30 @@ describe("gateway over /mcp", () => {
     await other.close();
   });
 
+  it("says how an approved call that already ran ended once its result is gone", async () => {
+    const client = await legacyClient(gateway, "codex");
+    const approvedAndClaimed = async (logged?: { ok: boolean; error?: string }) => {
+      const held = await client.callTool({ name: "remote__send_message", arguments: { to: "kim", text: "hi" } });
+      const id = /id (ap_[A-Za-z0-9_-]+)/.exec(textOf(held))![1]!;
+      gateway.approvals.decide(id, "approved");
+      // Claimed by an earlier run (before a restart, say), with no cached result here.
+      assert.ok(gateway.store.claimApprovalRun(id, Date.now()));
+      if (logged) gateway.store.logCall({ agent: "codex", tool: "remote__send_message", decision: "approved", approvalId: id, ...logged });
+      return client.callTool({ name: "connectors__await_approval", arguments: { id } });
+    };
+    const succeeded = await approvedAndClaimed({ ok: true });
+    assert.notEqual(succeeded.isError, true);
+    assert.match(textOf(succeeded), /^This call already ran at \S+ and succeeded\. Its result is no longer available\.$/);
+    const failed = await approvedAndClaimed({ ok: false, error: "Remote failed: mailbox full" });
+    assert.equal(failed.isError, true);
+    assert.match(textOf(failed), /^This call ran at \S+ and failed: Remote failed: mailbox full$/);
+    const cutOff = await approvedAndClaimed();
+    assert.equal(cutOff.isError, true);
+    assert.match(textOf(cutOff), /no record that it finished/);
+    assert.match(textOf(cutOff), /Check whether it took effect before trying again/);
+    await client.close();
+  });
+
   it("reports a declined call with Sam's note", async () => {
     const client = await legacyClient(gateway, "codex");
     const first = await client.callTool({ name: "fake__send_message", arguments: { to: "jo", text: "nope" } });

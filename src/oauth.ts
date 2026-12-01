@@ -11,6 +11,7 @@
 import { join } from "node:path";
 
 import {
+  OAuthError,
   UnauthorizedError,
   auth,
   extractWWWAuthenticateParams,
@@ -230,6 +231,13 @@ export class FileOAuthProvider implements OAuthClientProvider {
  * that arrive while a refresh runs wait for it and retry with its token. A
  * later straggler starts another refresh, from the newest refresh token,
  * which is wasteful but safe.
+ *
+ * A refresh that fails for any other reason than the provider refusing the
+ * grant or the client (a network blip, a 5xx page, temporarily_unavailable)
+ * keeps the tokens: the SDK only deletes them on those two. It then falls
+ * back to a new authorization, which a background connect can't do
+ * (NeedsSignInError), or rethrows the OAuth error. Either way, while the
+ * refresh token is still here it's an error to retry, not a sign-out.
  */
 export function singleFlightAuth(provider: FileOAuthProvider): AuthProvider {
   let inflight: Promise<void> | undefined;
@@ -239,7 +247,15 @@ export function singleFlightAuth(provider: FileOAuthProvider): AuthProvider {
       if (inflight) return inflight;
       inflight = (async () => {
         const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(ctx.response);
-        const result = await auth(provider, { serverUrl: ctx.serverUrl, resourceMetadataUrl, scope, fetchFn: ctx.fetchFn });
+        const result = await auth(provider, { serverUrl: ctx.serverUrl, resourceMetadataUrl, scope, fetchFn: ctx.fetchFn }).catch(
+          (error: unknown) => {
+            if ((error instanceof NeedsSignInError || error instanceof OAuthError) && provider.tokens()?.refresh_token) {
+              const detail = error instanceof OAuthError ? ` (${error.message})` : "";
+              throw new Error(`Couldn't refresh the sign-in${detail}. Try again in a minute.`, { cause: error });
+            }
+            throw error;
+          },
+        );
         if (result !== "AUTHORIZED") throw new UnauthorizedError();
       })().finally(() => {
         inflight = undefined;

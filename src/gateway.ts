@@ -476,7 +476,18 @@ export class Gateway {
           return textResult(this.approvedButExpired(), true);
         }
         const when = outcome.ranAt ? new Date(outcome.ranAt).toISOString() : "an earlier time";
-        return textResult(`This call already ran at ${when}. Its result is no longer available.`);
+        // The call log says how it ended. No row: it was cut off (a restart, say) or is still going elsewhere.
+        if (!outcome.call) {
+          return textResult(
+            `This call started at ${when}, but there's no record that it finished: a restart may have cut it off. ` +
+              "Check whether it took effect before trying again.",
+            true,
+          );
+        }
+        if (outcome.call.ok !== 1) {
+          return textResult(`This call ran at ${when} and failed: ${outcome.call.error ?? "no reason was recorded"}`, true);
+        }
+        return textResult(`This call already ran at ${when} and succeeded. Its result is no longer available.`);
       }
     }
   }

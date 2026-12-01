@@ -43,6 +43,9 @@ export type FakeGoogle = {
   // Access tokens stop working before their expiry (revoked early).
   invalidateAccessTokens(): void;
   revokeRefreshTokens(): void;
+  // Holds refresh requests until release(), to race one with a Disconnect,
+  // a sign-in or a reconnect. `arrived` resolves when one is waiting.
+  holdRefreshes(): { arrived: Promise<void>; release(): void };
   close(): Promise<void>;
 };
 
@@ -100,6 +103,7 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
   const accessTokens = new Map<string, { expiresAt: number }>();
   const refreshTokens = new Map<string, { scope: string }>();
   let origin = "";
+  let hold: { arrived(): void; released: Promise<void> } | undefined;
   const token = () => randomBytes(16).toString("hex");
   const issueAccess = () => {
     const access = token();
@@ -142,6 +146,19 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
       refreshTokens.clear();
       accessTokens.clear();
     },
+    holdRefreshes() {
+      let arrived!: () => void;
+      let release!: () => void;
+      const arrivedPromise = new Promise<void>((resolve) => (arrived = resolve));
+      hold = { arrived, released: new Promise<void>((resolve) => (release = resolve)) };
+      return {
+        arrived: arrivedPromise,
+        release() {
+          hold = undefined;
+          release();
+        },
+      };
+    },
     close: async () => {},
   };
 
@@ -171,6 +188,11 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
       });
     }
     if (form.get("grant_type") === "refresh_token") {
+      const held = hold;
+      if (held) {
+        held.arrived();
+        await held.released;
+      }
       const refresh = refreshTokens.get(form.get("refresh_token") ?? "");
       if (!refresh) {
         fake.stats.failedRefreshes += 1;

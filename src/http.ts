@@ -1,7 +1,9 @@
 // HTTP routes. /mcp takes per-agent bearer tokens; /health is open. Who
 // may use the admin, approval and OAuth callback pages depends on the mode:
 //   tailscale  requests that came through `tailscale serve`, which adds
-//              Tailscale-User-Login, from a login in adminLogins.
+//              Tailscale-User-Login, from a login in adminLogins. They
+//              come from loopback with publicUrl's Host, so a DNS-rebinding
+//              page can't borrow the login.
 //   local      requests to this Mac's loopback address, with the expected
 //              Host header (so a DNS-rebinding page can't pose as us), from
 //              a browser holding the sign-in cookie that `connectors open`
@@ -328,9 +330,15 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return undefined;
   };
 
+  // tailscale serve forwards from loopback and passes on the browser's Host,
+  // the public URL's. A page on evil.example that points its name at this
+  // Mac sends Host: evil.example.
+  const publicHost = new URL(deps.publicUrl).host;
+
   const tailnetOnly = async (c: Context<Env>, next: () => Promise<void>) => {
     const login = c.req.header(LOGIN_HEADER)?.trim();
-    if (!login) {
+    const host = c.req.header("host")?.toLowerCase();
+    if (!login || host !== publicHost || !loopbackAddress(c.env?.incoming?.socket.remoteAddress)) {
       return c.text(
         `Open this page through Tailscale: ${new URL("/admin", deps.publicUrl).toString()}\n`,
         403,
@@ -375,11 +383,14 @@ export function createApp(deps: AppDeps): Hono<Env> {
     if (refused) return refused;
     if (!deps.sessions?.validCookie(getCookie(c, cookieName))) {
       const path = c.req.method === "GET" ? c.req.path : "/admin";
+      // Any link can choose the path, and this is a command to paste into
+      // a shell, so only a plain one goes in it.
+      const command = /^\/(?:admin|approvals)(?:\/[A-Za-z0-9_.:-]+)*$/.test(path) ? `connectors open ${path}` : "connectors open";
       return htmlResponse(
         c,
         messagePage(
           "Open this page from Terminal",
-          `This browser isn't signed in to PlugBear yet. Run "connectors open ${path}" on this Mac, which opens it signed in.`,
+          `This browser isn't signed in to PlugBear yet. Run "${command}" on this Mac, which opens it signed in.`,
         ),
         401,
       );
@@ -590,7 +601,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
         400,
       );
     }
-    const connection = deps.manager.get(upstreamId)!;
+    const connection = deps.manager.get(upstreamId);
+    // Its service left the config after the sign-in started.
+    if (!connection) return htmlResponse(c, messagePage("Not found", "There's no service with that name."), 404);
     const providerError = c.req.query("error");
     if (providerError) {
       const description = c.req.query("error_description");

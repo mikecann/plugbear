@@ -128,6 +128,57 @@ describe("approvals", () => {
     assert.equal(outcome.kind, "already_ran");
   });
 
+  it("say from the call log whether a run whose result is gone succeeded, failed or never finished", async () => {
+    const { store } = setup();
+    const first = new Approvals(store);
+    // The gateway logs each approved run as it ends; this stands in for it.
+    const runLogged = async (succeeds: boolean) => {
+      const record = first.create(request);
+      first.decide(record.id, "approved");
+      await first.runApproved(first.get(record.id)!, async () => {
+        const error = succeeds ? null : "Gmail answered 400";
+        store.logCall({ agent: record.agent, tool: record.tool, decision: "approved", approvalId: record.id, ok: succeeds, error });
+        return succeeds ? ok("sent") : { content: [], isError: true };
+      });
+      return record.id;
+    };
+    const succeeded = await runLogged(true);
+    const failed = await runLogged(false);
+    // Claimed by a run the process never finished (killed mid-call).
+    const cutOff = first.create(request);
+    first.decide(cutOff.id, "approved");
+    assert.ok(store.claimApprovalRun(cutOff.id, Date.now()));
+
+    // A fresh Approvals has no cached result, like after a restart.
+    const second = new Approvals(store);
+    const outcome = async (id: string) => {
+      const result = await second.runApproved(second.get(id)!, async () => assert.fail("ran again"));
+      assert.equal(result.kind, "already_ran");
+      return result.kind === "already_ran" ? result.call : undefined;
+    };
+    assert.equal((await outcome(succeeded))?.ok, 1);
+    const failure = await outcome(failed);
+    assert.equal(failure?.ok, 0);
+    assert.equal(failure?.error, "Gmail answered 400");
+    assert.equal(await outcome(cutOff.id), undefined);
+  });
+
+  it("drop the full arguments as the run starts, so a crash mid-run can't leave them behind", async () => {
+    const { approvals, store } = setup();
+    const record = approvals.create(request);
+    approvals.decide(record.id, "approved");
+    let during = "";
+    const outcome = await approvals.runApproved(approvals.get(record.id)!, async (args) => {
+      // The run itself still gets everything.
+      assert.equal(args.api_token, "secret-value");
+      during = store.getApproval(record.id)!.argsJson;
+      return ok("sent");
+    });
+    assert.deepEqual(outcome, { kind: "result", result: ok("sent") });
+    assert.ok(!during.includes("secret-value"), during);
+    assert.equal(JSON.parse(during).to, "a@example.com");
+  });
+
   it("never runs a pending or declined call", async () => {
     const { approvals } = setup();
     const record = approvals.create(request);

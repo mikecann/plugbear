@@ -2,7 +2,8 @@
 // fake Google: "needs setup" until the OAuth client is in place, sign-in
 // stubs and the connect page, one Google sign-in for both upstreams,
 // tokens handed to the stdio server per call, refresh, a revoked refresh
-// token, and the shipped policy's "ask Sam first" rules.
+// token, the shipped policy's "ask Sam first" rules, and a refresh racing a
+// Disconnect, a new sign-in or a reconnect.
 
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -456,5 +457,139 @@ describe("Gmail and Google Calendar", () => {
     rmSync(clientFile());
     await gateway.manager.get("gmail")!.connect();
     assert.equal(state("gmail"), "needs_setup");
+  });
+});
+
+describe("a Google token refresh racing other changes", () => {
+  let gateway: Gateway;
+  let google: FakeGoogle;
+
+  before(async () => {
+    google = await startFakeGoogle();
+    gateway = await startGateway({
+      upstreams: [
+        { id: "gmail", title: "Gmail (personal)", prefix: "gmail", type: "google", service: "gmail", account: "google" },
+        {
+          id: "gcal",
+          title: "Google Calendar (personal)",
+          prefix: "gcal",
+          type: "google",
+          service: "calendar",
+          account: "google",
+          enabled: false,
+        },
+      ],
+      policy,
+      server: { googleEndpoints: google.endpoints, googleApiBase: google.url },
+      beforeStart(layout) {
+        mkdirSync(layout.clientsDir, { recursive: true, mode: 0o700 });
+        writeFileSync(join(layout.clientsDir, "google.json"), JSON.stringify(FAKE_CLIENT), { mode: 0o600 });
+      },
+    });
+  });
+
+  after(async () => {
+    await gateway?.close();
+    await google?.close();
+  });
+
+  const tokenFile = () => join(gateway.layout.oauthDir, "google.json");
+  const gmail = () => gateway.manager.get("gmail")!;
+
+  async function until(check: () => boolean, timeoutMs = 10_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (!check()) {
+      if (Date.now() > deadline) throw new Error("Timed out waiting");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+
+  async function signIn(): Promise<void> {
+    const csrf = await csrfFrom(`${gateway.url}/admin/connect/gmail`);
+    const start = await postForm(`${gateway.url}/admin/upstreams/gmail/connect`, { csrf });
+    const consent = await fetch(start.headers.get("location")!, { redirect: "manual" });
+    const done = await fetch(consent.headers.get("location")!, { headers: adminHeaders(), redirect: "manual" });
+    assert.equal(done.headers.get("location"), "/admin?connected=gmail");
+    assert.equal(gmail().state, "ready");
+  }
+
+  /** Expires the access token by the gateway's clock, so the next call refreshes it first. */
+  function expireOurToken(): void {
+    const file = JSON.parse(readFileSync(tokenFile(), "utf8"));
+    writeFileSync(tokenFile(), JSON.stringify({ ...file, expiresAt: 0 }), { mode: 0o600 });
+  }
+
+  /** Starts a gmail call that waits on a held refresh, runs `meanwhile`, then lets the refresh finish. */
+  async function callDuringRefresh(meanwhile: () => Promise<void>): Promise<{ isError?: unknown }> {
+    const client = await legacyClient(gateway, "codex");
+    expireOurToken();
+    const hold = google.holdRefreshes();
+    const call = client.callTool({ name: "gmail__list_labels", arguments: {} });
+    await hold.arrived;
+    try {
+      await meanwhile();
+    } finally {
+      hold.release();
+    }
+    const result = (await call) as { isError?: unknown };
+    await client.close();
+    return result;
+  }
+
+  it("carries on with a call whose server restarted while its token was refreshing", async () => {
+    await signIn();
+    const result = await callDuringRefresh(async () => {
+      void gmail().connect();
+    });
+    assert.equal(result.isError, undefined, textOf(result));
+    assert.equal(gmail().state, "ready");
+  });
+
+  it("carries on with a call whose server exited while its token was refreshing", async () => {
+    await signIn();
+    const result = await callDuringRefresh(async () => {
+      const pid = (gmail() as unknown as { client: { transport: { pid: number } } }).client.transport.pid;
+      process.kill(pid);
+      await until(() => gmail().state === "error");
+    });
+    assert.equal(result.isError, undefined, textOf(result));
+    assert.equal(gmail().state, "ready");
+  });
+
+  it("doesn't write a refresh that finishes after Disconnect back to disk", async () => {
+    await signIn();
+    const result = await callDuringRefresh(() => gmail().disconnect());
+    assert.ok(!existsSync(tokenFile()), "the stale refresh wrote tokens back");
+    assert.match(textOf(result), /Gmail \(personal\) needs signing in again/);
+    assert.equal(gmail().state, "needs_sign_in");
+  });
+
+  it("doesn't sign out a new sign-in when Google refuses a refresh started before it", async () => {
+    await signIn();
+    const result = await callDuringRefresh(async () => {
+      // Signing in again can revoke the old refresh token.
+      google.revokeRefreshTokens();
+      await signIn();
+    });
+    assert.ok(existsSync(tokenFile()), "the new sign-in was signed out");
+    assert.equal(gmail().state, "ready");
+    assert.equal(result.isError, undefined, textOf(result));
+  });
+
+  it("stays signed out when the account signs out while a reconnect closes the old server", async () => {
+    await signIn();
+    const connecting = gmail().connect();
+    await gmail().disconnect();
+    await connecting;
+    assert.equal(gmail().state, "needs_sign_in");
+  });
+
+  it("leaves a turned-off service on the account alone when the account signs out", async () => {
+    await signIn();
+    await gmail().disconnect();
+    assert.equal(gmail().state, "needs_sign_in");
+    assert.equal(gateway.manager.get("gcal")!.state, "disabled");
+    const health = (await (await fetch(`${gateway.url}/health`)).json()) as { upstreams: Record<string, Status> };
+    assert.equal(health.upstreams.gcal!.state, "disabled");
   });
 });

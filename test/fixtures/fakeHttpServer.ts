@@ -19,7 +19,11 @@ export type FakeHttpUpstream = {
   // Every Authorization header the fake saw, to prove agent tokens never arrive.
   authHeaders: string[];
   dropSessions(): void;
-  addTool(name: string): void;
+  // `run` lets a test hold the call open until it says so.
+  addTool(name: string, run?: () => Promise<void>): void;
+  // While set, requests (only POSTs of `method`, if given) get this HTTP
+  // status instead of an answer, like a busy upstream or a WAF.
+  refuse(refusal?: { status: number; method?: string }): void;
   close(): Promise<void>;
 };
 
@@ -36,6 +40,7 @@ export async function startFakeHttpUpstream(
   const state = newFakeState();
   const authHeaders: string[] = [];
   const sessions = new Map<string, { transport: StreamableHTTPServerTransport; server: McpServer }>();
+  let refusal: { status: number; method?: string } | undefined;
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -62,6 +67,10 @@ export async function startFakeHttpUpstream(
     }
     const sessionId = req.headers["mcp-session-id"];
     const body = req.method === "POST" ? await readBody(req) : undefined;
+    if (refusal && (!refusal.method || (body as { method?: string } | undefined)?.method === refusal.method)) {
+      res.writeHead(refusal.status, { "content-type": "text/plain" }).end("refused");
+      return;
+    }
     if (typeof sessionId === "string") {
       const session = sessions.get(sessionId);
       if (!session) {
@@ -111,12 +120,16 @@ export async function startFakeHttpUpstream(
       for (const { transport } of sessions.values()) void transport.close();
       sessions.clear();
     },
-    addTool(name: string) {
+    addTool(name: string, run?: () => Promise<void>) {
       for (const { server } of sessions.values()) {
-        server.registerTool(name, { description: "Added later", inputSchema: { x: z.string().optional() } }, async () => ({
-          content: [{ type: "text", text: `${name} ok` }],
-        }));
+        server.registerTool(name, { description: "Added later", inputSchema: { x: z.string().optional() } }, async () => {
+          await run?.();
+          return { content: [{ type: "text", text: `${name} ok` }] };
+        });
       }
+    },
+    refuse(next?: { status: number; method?: string }) {
+      refusal = next;
     },
     async close() {
       for (const { transport } of sessions.values()) await transport.close().catch(() => {});

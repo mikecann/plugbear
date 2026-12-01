@@ -52,6 +52,14 @@ describe("call log", () => {
     assert.equal(truncateUtf8("short", 100), "short");
   });
 
+  it("cuts an agent-chosen tool name to 200 bytes", () => {
+    const db = store();
+    db.logCall({ agent: "codex", tool: "x".repeat(100_000), args: {}, decision: "deny", ok: false, error: "Unknown tool" });
+    const { tool } = db.calls()[0]!;
+    assert.ok(Buffer.byteLength(tool) <= 200, `${Buffer.byteLength(tool)} bytes`);
+    assert.match(tool, /^x+ \[truncated \d+ bytes\]$/);
+  });
+
   it("keeps text with NUL characters intact", () => {
     const db = store();
     db.logCall({ agent: "codex", tool: "x__y", args: { text: "a\u0000b" }, decision: "allow", ok: true });

@@ -1,16 +1,35 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import { MAX_ATTACHMENT_BYTES, UPLOAD_TTL_MS, saveUpload } from "../uploads.ts";
 
-import { ArgError, addressList, googleUrls } from "./api.ts";
-import { eventTime } from "./calendar.ts";
-import { attachmentsFrom, buildRawMessage, encodeHeader, htmlToText, messageContent } from "./gmail.ts";
+import { ArgError, type ToolContext, type ToolDef, addressList, googleUrls } from "./api.ts";
+import { calendarTools, eventTime } from "./calendar.ts";
+import { attachmentsFrom, buildRawMessage, encodeHeader, gmailTools, htmlToText, messageContent } from "./gmail.ts";
 
 const decode = (raw: string) => Buffer.from(raw, "base64url").toString("utf8");
+
+/** A tiny stand-in for Google's APIs on loopback: answer(method, path, body) gives the status and JSON. */
+async function tinyGoogle(answer: (method: string, path: string, body: unknown) => [number, unknown]) {
+  const server = createServer((req, res) => {
+    let text = "";
+    req.on("data", (chunk: Buffer) => (text += chunk));
+    req.on("end", () => {
+      const [status, body] = answer(req.method!, new URL(req.url!, "http://x").pathname, text ? JSON.parse(text) : undefined);
+      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const ctx: ToolContext = { token: "token", urls: googleUrls(`http://127.0.0.1:${(server.address() as AddressInfo).port}`) };
+  return { ctx, close: () => server.close() };
+}
+
+const tool = (tools: ToolDef[], name: string) => tools.find((item) => item.name === name)!;
 
 describe("Gmail messages", () => {
   it("builds a plain-text message with only the headers given", () => {
@@ -63,6 +82,25 @@ describe("Gmail messages", () => {
       "Hi there & you\nLine!\nNext ☺",
     );
   });
+
+  it("leaves a numeric entity that isn't a real character as written", () => {
+    assert.equal(htmlToText("a &#abc; &#99999999; &#x110000; b &#65;"), "a &#abc; &#99999999; &#x110000; b A");
+  });
+
+  it("reads hostile HTML quickly: unclosed tags and long runs of spaces", () => {
+    // Each used to rescan to the end from every tag or space: minutes for one email.
+    const quickly = (html: string, text: string) => {
+      const started = Date.now();
+      assert.equal(htmlToText(html), text);
+      assert.ok(Date.now() - started < 500, `took ${Date.now() - started} ms`);
+    };
+    quickly("<head>".repeat(50_000) + "Hi", "Hi");
+    quickly("Hi <".repeat(100_000), "Hi <".repeat(100_000));
+    quickly(`Hi${" ".repeat(300_000)}there`, `Hi${" ".repeat(300_000)}there`);
+    // Closed blocks still go, whatever their case, and an unclosed one only loses its tag.
+    assert.equal(htmlToText("<HEAD><title>x</title></head>A<script>1</SCRIPT>B<style>p{}"), "ABp{}");
+    assert.equal(htmlToText("a<>b<<i>c \t\nd"), "a<>bc\nd");
+  });
 });
 
 // Just enough MIME parsing to check what buildRawMessage nests where.
@@ -87,6 +125,34 @@ function parseEntity(text: string): Entity {
 }
 const decodedBody = (entity: Entity) => Buffer.from(entity.body.replace(/\r\n/g, ""), "base64");
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+
+describe("Gmail search", () => {
+  it("skips a thread deleted between the search and reading it, and fails on any other error", async () => {
+    let listed = [{ id: "t1", snippet: "One" }, { id: "gone", snippet: "Gone" }, { id: "t3", snippet: "Three" }];
+    const google = await tinyGoogle((_method, path) => {
+      if (path === "/gmail/v1/users/me/threads") return [200, { threads: listed }];
+      const id = path.split("/").at(-1);
+      if (id === "gone") return [404, { error: { message: "Requested entity was not found." } }];
+      if (id === "broken") return [500, { error: { message: "Backend Error" } }];
+      return [200, { id, messages: [] }];
+    });
+    try {
+      const search = tool(gmailTools, "search_threads");
+      const found = (await search.run({}, google.ctx)) as { threads: { threadId: string; snippet?: string }[] };
+      assert.deepEqual(
+        found.threads.map((thread) => [thread.threadId, thread.snippet]),
+        [
+          ["t1", "One"],
+          ["t3", "Three"],
+        ],
+      );
+      listed = [{ id: "t1", snippet: "One" }, { id: "broken", snippet: "Broken" }];
+      await assert.rejects(search.run({}, google.ctx), /Google answered 500: Backend Error/);
+    } finally {
+      google.close();
+    }
+  });
+});
 
 describe("Gmail messages with HTML and attachments", () => {
   it("nests attachments, inline images and the two bodies the way Gmail does", () => {
@@ -179,6 +245,34 @@ describe("Calendar times", () => {
       timeZone: "Europe/Lisbon",
     });
     assert.throws(() => eventTime("next tuesday", "start"), /start must be an RFC 3339/);
+  });
+});
+
+describe("Calendar event changes", () => {
+  it("keeps each named guest's own entry when update_event replaces the guest list", async () => {
+    const sam = { email: "sam@example.com", self: true, organizer: true, responseStatus: "accepted" };
+    const ann = { email: "ann@example.com", displayName: "Ann", responseStatus: "accepted", optional: true };
+    const room = { email: "room@resource.example.com", resource: true, responseStatus: "accepted" };
+    const event = {
+      id: "e2",
+      summary: "Planning",
+      attendees: [sam, ann, { email: "bob@example.com", responseStatus: "declined" }, room],
+    };
+    const patches: { attendees?: unknown[] }[] = [];
+    const google = await tinyGoogle((method, _path, body) => {
+      if (method === "PATCH") patches.push(body as { attendees?: unknown[] });
+      return [200, event];
+    });
+    try {
+      await tool(calendarTools, "update_event").run(
+        { eventId: "e2", start: "2026-11-04T09:00:00+00:00", attendees: ["SAM@example.com", "ann@example.com", "cat@example.com"] },
+        google.ctx,
+      );
+      // Rooms stay, named guests keep their answers and names, new ones are added, and Bob (not named) goes.
+      assert.deepEqual(patches[0]!.attendees, [room, sam, ann, { email: "cat@example.com" }]);
+    } finally {
+      google.close();
+    }
   });
 });
 

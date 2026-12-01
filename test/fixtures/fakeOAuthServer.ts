@@ -2,7 +2,7 @@
 // dynamic client registration, authorization code with PKCE S256, refresh
 // with rotation) and an MCP resource that wants its bearer tokens. Tests can
 // expire access tokens or revoke refresh tokens to drive the gateway's
-// refresh and "needs sign-in" paths.
+// refresh and "needs sign-in" paths, or make refreshes fail for a while.
 
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -24,6 +24,9 @@ export type FakeOAuthUpstream = {
   lastAuthorize?: URLSearchParams;
   expireAccessTokens(): void;
   revokeRefreshTokens(): void;
+  // The next `times` refreshes fail without spending the refresh token: a
+  // 503 with an HTML page, or a 400 with this OAuth error code.
+  failRefreshes(times: number, error?: string): void;
   close(): Promise<void>;
 };
 
@@ -46,6 +49,7 @@ export async function startFakeOAuthUpstream(): Promise<FakeOAuthUpstream> {
   const accessTokens = new Map<string, { expiresAt: number }>();
   const refreshTokens = new Map<string, { clientId: string }>();
   let origin = "";
+  let refreshFailures: { times: number; error?: string } = { times: 0 };
 
   const fake: FakeOAuthUpstream = {
     origin: "",
@@ -57,6 +61,9 @@ export async function startFakeOAuthUpstream(): Promise<FakeOAuthUpstream> {
     },
     revokeRefreshTokens() {
       refreshTokens.clear();
+    },
+    failRefreshes(times: number, error?: string) {
+      refreshFailures = { times, error };
     },
     close: async () => {},
   };
@@ -135,6 +142,12 @@ export async function startFakeOAuthUpstream(): Promise<FakeOAuthUpstream> {
         return json(res, 200, issue(code.clientId));
       }
       if (form.get("grant_type") === "refresh_token") {
+        if (refreshFailures.times > 0) {
+          refreshFailures.times -= 1;
+          if (refreshFailures.error) return json(res, 400, { error: refreshFailures.error });
+          res.writeHead(503, { "content-type": "text/html" }).end("<html><body>Service Unavailable</body></html>");
+          return;
+        }
         const refresh = refreshTokens.get(form.get("refresh_token") ?? "");
         if (!refresh) {
           fake.stats.failedRefreshes += 1;

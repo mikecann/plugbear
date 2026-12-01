@@ -131,7 +131,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     manager,
     gateway,
     mcp,
-    tokens: new TokenStore(layout.agentsSecrets),
+    tokens: new TokenStore(layout.agentsSecrets, log),
     csrf: Csrf.fromFile(layout.csrfKey),
     publicUrl,
     mode,

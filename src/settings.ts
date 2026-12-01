@@ -155,10 +155,12 @@ export function resolveSettings(
     (login) => login.trim().toLowerCase(),
   );
   let publicUrl = overrides.publicUrl ?? fromEnv(env, "CONNECTORS_PUBLIC_URL") ?? file.publicUrl;
+  // The gateway listens on loopback only, so nothing on the network can
+  // reach it: in local mode the admin pages' host check knows what to
+  // expect, and in tailscale mode no other machine can send the login
+  // header that tailscale serve adds.
+  if (!isLoopbackHost(host)) throw new Error(`In ${mode} mode the gateway listens on 127.0.0.1 only, not ${host}.`);
   if (mode === "local") {
-    // The gateway listens on loopback only, so nothing on the network can
-    // reach it, and the admin pages' host check knows what to expect.
-    if (!isLoopbackHost(host)) throw new Error(`In local mode the gateway listens on 127.0.0.1 only, not ${host}.`);
     publicUrl ??= `http://127.0.0.1:${port}`;
     if (!isLoopbackHost(new URL(publicUrl).hostname)) {
       throw new Error(`In local mode publicUrl must be a loopback address like http://127.0.0.1:${port}, not ${publicUrl}.`);

@@ -372,7 +372,11 @@ It runs a one-off `codex exec` (about 30 seconds) and prints the thread with
 names and times, or an answer with links. It can only read: Codex's app
 approval mode is set to `auto`, which runs read-only tools and asks before
 anything else, and `codex exec` can't ask, so Codex refuses every send,
-reaction, edit or upload itself.
+reaction, edit or upload itself. For their run, `slack-read` and
+`bin/slack-post` also turn off every MCP server defined in Codex's
+`config.toml`, so text read from Slack can't steer Codex to Connectors' or
+any other MCP server's write tools. Servers a Codex plugin brings aren't
+covered.
 
 ## Security model
 
@@ -403,15 +407,15 @@ What it is careful about:
   127.0.0.1, only with the expected `Host` header (so a web page that
   points its own name at 127.0.0.1 can't read them), and only to a browser
   with the sign-in cookie, which is HttpOnly and SameSite=Lax. In tailscale
-  mode they answer only requests from `tailscale serve` for a login in
-  `adminLogins`. Either way every button is a POST with a CSRF token, and
-  posts from any other origin, other ports on 127.0.0.1 included, are
-  refused. The banner only shows messages the server made, never text from
-  a link.
-- What you approve. Until a held call runs, its approval page shows the
-  arguments exactly as they will be sent, on a shared page too. Approving
-  several together only covers the calls that page showed, so one that came in
-  after you opened it keeps waiting. Arguments with a `__proto__` key
+  mode they answer only requests from `tailscale serve` at `publicUrl`'s
+  address for a login in `adminLogins`. Either way every button is a POST
+  with a CSRF token, and posts from any other origin, other ports on
+  127.0.0.1 included, are refused. The banner only shows messages the
+  server made, never text from a link.
+- What you approve. Until a held call starts running, its approval page
+  shows the arguments exactly as they will be sent, on a shared page too.
+  Approving several together only covers the calls that page showed, so one
+  that came in after you opened it keeps waiting. Arguments with a `__proto__` key
   anywhere are refused, since a JavaScript upstream could turn one into
   values you never saw.
 - Limits, so one runaway agent can't take the gateway down: 1 MB per

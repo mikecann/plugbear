@@ -92,12 +92,25 @@ where="channel $channel"
   print $fence
 } > $work/brief.md
 
+# Codex would also start every MCP server in its config, Connectors among
+# them (Gmail, Notion and Cloudflare write tools), and text it reads from
+# Slack could steer it to them. So every server config.toml defines is off
+# for this run. Ones a Codex plugin brings can't be turned off this way.
+mcp_off=()
+for name in ${(f)"$(sed -n 's/^\[mcp_servers\.\([A-Za-z0-9_-]*\)\]$/\1/p' ${CODEX_HOME:-$HOME/.codex}/config.toml 2>/dev/null)"}; do
+  [[ -n $name ]] && mcp_off+=(-c "mcp_servers.$name.enabled=false")
+done
+
 # --json gives the tool calls and their results, so success is judged from the
 # send tool's own answer, never from a link in Codex's prose (which could be
 # an old one, or invented).
-timeout ${SLACK_POST_TIMEOUT:-240} codex exec --json \
+# -k: a Codex that ignores SIGTERM is SIGKILLed 10 s later, as in slack-read.
+# This timeout puts Codex in its own process group, so a caller's own timeout
+# can't reach it: only this can.
+timeout -k 10 ${SLACK_POST_TIMEOUT:-240} codex exec --json \
   -s read-only --skip-git-repo-check -C $work \
   -c 'model_reasoning_effort="low"' \
+  $mcp_off \
   -c 'apps._default.default_tools_approval_mode="auto"' \
   -c "apps.$app_id.default_tools_approval_mode=\"approve\"" \
   - < $work/brief.md > $work/events.jsonl 2> $work/stderr.log

@@ -169,6 +169,9 @@ function streamLost(error: Error): boolean {
 function isSafeToRetry(error: unknown): boolean {
   if (error instanceof SdkHttpError && error.status === 404) return true;
   if (error instanceof SdkError && error.code === SdkErrorCode.NotConnected) return true;
+  // The SDK says the same with a plain Error once the transport has closed
+  // under the client (a stdio server that exited), before sending anything.
+  if (error instanceof Error && error.constructor === Error && error.message === "Not connected") return true;
   return false;
 }
 
@@ -306,6 +309,11 @@ export class UpstreamConnection {
     clearTimeout(this.retryTimer);
     const generation = ++this.generation;
     await this.closeClient();
+    // Signed out or stopped while the old client closed: that state stands.
+    if (generation !== this.generation || this.stopped) {
+      this.settled = true;
+      return;
+    }
     this.state = "connecting";
     this.lastAttemptAt = Date.now();
     const client = new Client(
@@ -381,7 +389,7 @@ export class UpstreamConnection {
         this.state = "needs_setup";
         this.lastError = error.message;
         this.log.warn(`${this.id}: ${error.message}`);
-      } else if (isAuthError(error)) {
+      } else if (this.signsIn && isAuthError(error)) {
         this.state = "needs_sign_in";
         this.lastError = (error instanceof NeedsSignInError && error.reason) || "Needs sign-in.";
         this.log.warn(`${this.id}: needs sign-in`);
@@ -454,7 +462,7 @@ export class UpstreamConnection {
     let authProvider: FileOAuthProvider | undefined;
     if (config.auth.type === "bearer") {
       const token = readSecretFile(secretPath(this.deps.layout.secrets, `upstream-tokens/${config.id}`))?.trim();
-      if (!token) throw new NeedsSignInError(config.id);
+      if (!token) throw new Error(`No token in secrets/upstream-tokens/${config.id}.`);
       headers.Authorization = `Bearer ${token}`;
     } else if (config.auth.type === "oauth") {
       authProvider = this.oauthProvider();
@@ -546,6 +554,12 @@ export class UpstreamConnection {
       this.applyTools(tools);
     } catch (error) {
       this.log.warn(`${this.id}: refreshing tools failed: ${errorMessage(error)}`);
+      // Reconnecting would cut off calls still running on this client; the
+      // last one to finish reconnects instead.
+      if (this.calls > 0) {
+        this.sessionLost = true;
+        return;
+      }
       await this.connect();
     }
   }
@@ -590,7 +604,11 @@ export class UpstreamConnection {
     const request = async (forceRefresh = false) => {
       // The built-in Google server gets a fresh access token with each call.
       const meta = this.account ? { [TOKEN_META_KEY]: await this.account.accessToken(forceRefresh) } : undefined;
-      return (await this.client!.callTool(
+      // Signed out or reconnected while the token was on its way: nothing
+      // was sent, so the reconnect-and-retry below applies.
+      const client = this.client;
+      if (!client) throw new SdkError(SdkErrorCode.NotConnected, "Not connected");
+      return (await client.callTool(
         { name: original, arguments: args, ...(meta ? { _meta: meta } : {}) },
         {
           timeout: this.config.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
@@ -611,7 +629,8 @@ export class UpstreamConnection {
         await this.connect();
         if (this.state === "ready" && this.client) return await request();
       }
-      if (isAuthError(error)) {
+      // Without a sign-in to offer, a 401 or 403 is an upstream error like any other.
+      if (this.signsIn && isAuthError(error)) {
         this.state = "needs_sign_in";
         this.lastError = (error instanceof NeedsSignInError && error.reason) || "Needs sign-in.";
         this.clearTools();
@@ -639,6 +658,8 @@ export class UpstreamConnection {
    * pressed Disconnect on another upstream on the same account.
    */
   markSignedOut(reason: string): void {
+    // Turned off: nothing runs, and it shows as turned off whatever the account does.
+    if (!this.config.enabled) return;
     this.generation += 1;
     clearTimeout(this.retryTimer);
     this.state = "needs_sign_in";

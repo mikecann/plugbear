@@ -241,7 +241,7 @@ export const calendarTools: ToolDef[] = [
     name: "create_event",
     title: "Create a calendar event",
     description:
-      "Creates an event in one of the user's calendars. With attendees it waits for the user's approval, and guests get an invite unless notifyGuests is false.",
+      "Creates an event in one of the user's calendars. Guests get an invite unless notifyGuests is false, and with attendees it may wait for the user's approval, depending on the gateway's policy.",
     inputSchema: {
       type: "object",
       properties: eventProperties,
@@ -268,7 +268,7 @@ export const calendarTools: ToolDef[] = [
     name: "update_event",
     title: "Change a calendar event",
     description:
-      "Changes the fields you pass on an existing event and leaves the rest. If the event has guests, pass the full attendees list (the current one if it isn't changing): the change reaches them, so it waits for the user's approval. attendees replaces the whole guest list.",
+      "Changes the fields you pass on an existing event and leaves the rest. If the event has guests, pass the full attendees list (the current one if it isn't changing): the change reaches them, so it may wait for the user's approval, depending on the gateway's policy. attendees replaces the whole guest list.",
     inputSchema: {
       type: "object",
       properties: { ...eventProperties, eventId: { type: "string", description: "The event id." } },
@@ -290,11 +290,17 @@ export const calendarTools: ToolDef[] = [
         );
       }
       if (Object.keys(body).length === 0) throw new ArgError("Pass at least one field to change.");
-      // Keep the owner's own entry (and rooms) when the guest list is replaced.
+      // Keep the owner's own entry (and rooms) when the guest list is replaced,
+      // and each named guest's current entry, so their answer, optional flag
+      // and name survive. Only new guests go in as a bare email.
       if (body.attendees) {
+        const byEmail = new Map((current.attendees ?? []).map((attendee) => [attendee.email?.toLowerCase(), attendee]));
         const kept = (current.attendees ?? []).filter((attendee) => attendee.self || attendee.resource);
         const named = new Set(body.attendees.map((attendee) => attendee.email?.toLowerCase()));
-        body.attendees = [...kept.filter((attendee) => !named.has(attendee.email?.toLowerCase())), ...body.attendees];
+        body.attendees = [
+          ...kept.filter((attendee) => !named.has(attendee.email?.toLowerCase())),
+          ...body.attendees.map((attendee) => byEmail.get(attendee.email?.toLowerCase()) ?? attendee),
+        ];
       }
       const event = await google<CalendarEvent>(
         ctx,

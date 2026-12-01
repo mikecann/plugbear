@@ -282,6 +282,9 @@ export class GoogleAccount {
       response = await this.tokenRequest({ grant_type: "refresh_token", refresh_token: refreshToken });
     } catch (error) {
       if (error instanceof GoogleTokenError && error.code === "invalid_grant") {
+        // Disconnected or signed in again while this was out: don't sign
+        // that new sign-in out.
+        if (this.read().refreshToken !== refreshToken) return this.tokenAfterChange();
         const reason = "Google sign-in expired or was revoked. Connect again.";
         this.log.warn(`google account ${this.id}: refresh token refused (invalid_grant), signing out`);
         this.signOut(reason);
@@ -289,6 +292,8 @@ export class GoogleAccount {
       }
       throw error;
     }
+    // Same: don't write the old sign-in's tokens back over it.
+    if (this.read().refreshToken !== refreshToken) return this.tokenAfterChange();
     const now = this.now();
     this.write((file) => {
       file.accessToken = response.access_token;
@@ -299,6 +304,13 @@ export class GoogleAccount {
       file.savedAt = now;
     });
     return response.access_token!;
+  }
+
+  /** The access token after a sign-out or a new sign-in replaced the one a refresh used. */
+  private tokenAfterChange(): string {
+    const file = this.read();
+    if (!file.refreshToken || !file.accessToken) throw new NeedsSignInError(this.id);
+    return file.accessToken;
   }
 
   /** Forgets the tokens and tells every upstream on this account. */

@@ -10,7 +10,7 @@
 
 import { randomBytes } from "node:crypto";
 
-import type { ApprovalRecord, Store } from "./db.ts";
+import type { ApprovalRecord, CallRecord, Store } from "./db.ts";
 import { type Logger, silentLogger } from "./log.ts";
 
 export const HOLD_MS = 45_000;
@@ -48,7 +48,8 @@ export type NewApproval = {
 
 export type RunOutcome =
   | { kind: "result"; result: ToolResult }
-  | { kind: "already_ran"; ranAt: number | null }
+  // call: the run's row in the call log, which a run cut off never wrote.
+  | { kind: "already_ran"; ranAt: number | null; call?: CallRecord }
   | { kind: "expired" };
 
 export class ApprovalTooLargeError extends Error {}
@@ -247,9 +248,12 @@ export class Approvals {
     if (!this.store.claimApprovalRun(record.id, this.now())) {
       const current = this.get(record.id);
       if (current?.status === "expired") return { kind: "expired" };
-      return { kind: "already_ran", ranAt: current?.ranAt ?? null };
+      return { kind: "already_ran", ranAt: current?.ranAt ?? null, call: this.store.approvedRun(record.id) };
     }
     const args = JSON.parse(record.argsJson) as Record<string, unknown>;
+    // The run holds the full arguments now, so the row needn't: scrubbing
+    // before it starts means a crash mid-run can't leave them behind.
+    this.store.scrubApprovalArgs(record.id, args);
     const run = execute(args).catch(
       (error: unknown): ToolResult => ({
         content: [{ type: "text", text: `The call failed: ${(error as Error)?.message ?? error}` }],
@@ -260,7 +264,6 @@ export class Approvals {
     try {
       return { kind: "result", result: await run };
     } finally {
-      this.store.scrubApprovalArgs(record.id, args);
       setTimeout(() => this.runs.delete(record.id), RESULT_TTL_MS).unref();
     }
   }

@@ -232,7 +232,9 @@ Sentry, Cloudflare, Gmail and Calendar present with `"enabled": false`):
   client checks its plain-text answer against one, and its name is short
   and has no second `__` for Grok. The stub appearing or going away counts
   as a tool change for `list_changed`. A call to it when the service is
-  signed in again says to list tools again.
+  signed in again says to list tools again. Only OAuth and Google upstreams
+  sign in: a `none` or `bearer` upstream that's refused, or has no token
+  file, shows an error and is retried with backoff, with no stub.
 - Tool descriptions get a short suffix naming the upstream when the title is
   ambiguous (two Notion workspaces), e.g. "(Notion, work workspace)".
 - SSRF guard: only call configured upstream URLs; HTTPS only; refuse
@@ -259,8 +261,12 @@ Sentry, Cloudflare, Gmail and Calendar present with `"enabled": false`):
   `form-action` on redirects after a form post, so it is
   `form-action 'self' https:` (with only `'self'`, Chrome silently cancelled
   every Connect; found in review with a real browser).
-- Refresh tokens through the SDK. On a refresh failure mark the upstream
-  "needs sign-in" and keep serving the others. Added after review: at most
+- Refresh tokens through the SDK. When the provider refuses a refresh
+  (`invalid_grant`, `invalid_client` and the like), mark the upstream
+  "needs sign-in" and keep serving the others. A refresh that fails
+  otherwise (a network error, a 5xx page, `temporarily_unavailable`) keeps
+  the tokens: the call fails with "Couldn't refresh the sign-in", and the
+  next call or reconnect tries again. Added after review: at most
   one refresh per upstream at a time. Calls whose 401 arrives during a
   refresh wait for it, because providers that rotate refresh tokens (OAuth
   2.1 requires it for public clients) reject the second use of one, and the
@@ -311,9 +317,13 @@ this app" screen, which stays, since it's the owner's own unverified app.
   401, the server marks the result's `_meta`, and the gateway refreshes and
   retries once. `invalid_grant` on refresh deletes the tokens and marks
   every upstream on the account signed out ("Google sign-in expired or was
-  revoked"); nothing else stops. The 10-minute refresh also checks the
-  token, so a revoked sign-in shows within about an hour without a call.
-  Disconnect on either upstream signs both out.
+  revoked"), unless a Disconnect or a new sign-in replaced that refresh
+  token while the refresh was out; nothing else stops. A refresh that
+  finishes after one of those doesn't write its tokens back. The 10-minute
+  refresh also checks the token, so a revoked sign-in shows within about an
+  hour without a call.
+  Disconnect on either upstream signs both out; one that's turned off stays
+  disabled.
 - The server (`src/google/server.ts`, built to `dist/google-mcp.mjs`) is a
   dependency-free newline-delimited JSON-RPC loop speaking the 2025-era
   protocol, started with `--max-old-space-size=64`, only once the account
@@ -406,17 +416,19 @@ this app" screen, which stays, since it's the owner's own unverified app.
      await it after the restart, and running calls get 3 seconds to finish.
 - Built-in tool `connectors__await_approval {id}` (always listed): waits up to
   45 s more; on approval runs the original call (exactly once) and returns
-  its result; on denial or expiry says so; for another agent's id returns an
-  error.
+  its result, and once that result is gone, says from the call log whether
+  the call succeeded, failed or has no record of finishing (a restart may
+  have cut it off); on denial or expiry says so; for another agent's id
+  returns an error.
 - Built-in tool `connectors__status`: lists upstreams this agent can use and
   whether each is signed in, so an agent can tell the owner what to connect.
 - Approval page `/approvals/<id>`: agent, tool, upstream, pretty-printed
   arguments, Approve and Deny buttons, optional note. Approve and deny are
   POSTs with a CSRF token from the page. Changed after review: until the
-  call runs, the page shows the arguments exactly as they will be sent,
-  secret-looking values included, because it's the owner's only look at them;
-  afterwards only the call log's redacted copy is kept. Arguments with a
-  `__proto__` key anywhere are refused before the policy runs (a JavaScript
+  call starts running, the page shows the arguments exactly as they will be
+  sent, secret-looking values included, because it's the owner's only look
+  at them; afterwards only the call log's redacted copy is kept. Arguments
+  with a `__proto__` key anywhere are refused before the policy runs (a JavaScript
   upstream merging them could pick up values the owner never saw).
 - Added 2 Nov: approving several at once. Three held Notion deletes meant three
   pages, and an agent's "Approved" card answer that did nothing. `/approvals/<id>`
@@ -471,7 +483,11 @@ the action, keyed by `secrets/csrf-key`), `Sec-Fetch-Site` (only
 
 **Tailscale mode.** Requests must arrive through `tailscale serve`, i.e.
 carry `Tailscale-User-Login`; direct loopback requests without it are
-refused. Added after review: the login must also be in `adminLogins`, so
+refused. They must also come from loopback with `publicUrl`'s host as
+`Host`, so a DNS-rebinding page can't borrow the login. A process on the
+gateway Mac can still send both. The gateway listens on 127.0.0.1 in this
+mode too (`serve` refuses any other host), so no other machine can send the
+header. Added after review: the login must also be in `adminLogins`, so
 another tailnet user or a shared node can't approve or connect anything.
 This is what the first deployment ran, unchanged.
 
@@ -518,7 +534,10 @@ this Mac. What's left to stop:
    (Threadbear's runner can run `connectors open --print /admin/connect/<id>`).
    A browser without the cookie gets a 401 page naming the exact
    `connectors open <path>` command for the page it asked for, so the links
-   agents hand out still lead somewhere.
+   agents hand out still lead somewhere. Only a plain `/admin` or
+   `/approvals` path (letters, digits and `_.:-`) goes in the command, since
+   any link can choose the path and the command gets pasted into a shell;
+   for anything else it says `connectors open`.
 
 The `Tailscale-User-Login` header means nothing in local mode, and isn't
 recorded in the call log. Considered and left out: a password (one more

@@ -10,6 +10,7 @@ import { randomBytes } from "node:crypto";
 import { MAX_ATTACHMENT_BYTES, contentTypeOk, filenameProblem, isUploadId, readUpload } from "../uploads.ts";
 import {
   ArgError,
+  GoogleApiError,
   type ToolContext,
   type ToolDef,
   addressList,
@@ -50,19 +51,48 @@ function header(message: Message, name: string): string | undefined {
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
+/**
+ * Drops <style>, <script> and <head> blocks. A loop, not one regex: a regex
+ * rescans to the end for every unclosed tag, which is quadratic, so a hostile
+ * email could stall the server. An unclosed tag stays, as with the regex.
+ */
+function dropBlocks(html: string): string {
+  const open = /<(style|script|head)[^>]*>?/gi;
+  const unclosed = new Set<string>();
+  let text = "";
+  let from = 0;
+  for (let tag = open.exec(html); tag; tag = open.exec(html)) {
+    const name = tag[1]!.toLowerCase();
+    if (!tag[0].endsWith(">") || unclosed.has(name)) continue;
+    const close = new RegExp(`</${name}>`, "gi");
+    close.lastIndex = open.lastIndex;
+    if (!close.exec(html)) {
+      unclosed.add(name);
+      continue;
+    }
+    text += html.slice(from, tag.index);
+    from = open.lastIndex = close.lastIndex;
+  }
+  return text + html.slice(from);
+}
+
 /** Readable text from an HTML-only email. Not a renderer, just enough to read. */
 export function htmlToText(html: string): string {
-  return html
-    .replace(/<(style|script|head)[^>]*>[\s\S]*?<\/\1>/gi, "")
+  return dropBlocks(html)
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(p|div|tr|li|h[1-6])>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
+    // Like /<[^>]+>/g, but a "<" with no ">" after it takes the rest in one
+    // match and stays, instead of each one rescanning to the end.
+    .replace(/<[^>]*>?/g, (tag) => (tag.length > 2 && tag.endsWith(">") ? "" : tag))
     .replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (whole, name: string) => {
-      if (name.startsWith("#x") || name.startsWith("#X")) return String.fromCodePoint(Number.parseInt(name.slice(2), 16));
-      if (name.startsWith("#")) return String.fromCodePoint(Number.parseInt(name.slice(1), 10));
-      return ENTITIES[name.toLowerCase()] ?? whole;
+      if (!name.startsWith("#")) return ENTITIES[name.toLowerCase()] ?? whole;
+      const hex = name[1] === "x" || name[1] === "X";
+      const code = Number.parseInt(name.slice(hex ? 2 : 1), hex ? 16 : 10);
+      // Not a character (&#abc;, past U+10FFFF): left as written rather than throwing.
+      return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
     })
-    .replace(/[ \t]+\n/g, "\n")
+    // Like /[ \t]+\n/g, but a run of spaces is matched once, not from each space.
+    .replace(/[ \t]+(\n?)/g, (run, newline: string) => newline || run)
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -480,11 +510,16 @@ export const gmailTools: ToolDef[] = [
               format: "metadata",
               metadataHeaders: ["From", "Subject", "Date"],
             }),
-          ),
+          ).catch((error: unknown) => {
+            // Deleted between the search and now: leave it out rather than fail the search.
+            if (error instanceof GoogleApiError && error.status === 404) return undefined;
+            throw error;
+          }),
         ),
       );
       return {
-        threads: threads.map((thread, index) => {
+        threads: threads.flatMap((thread, index) => {
+          if (!thread) return [];
           const messages = thread.messages ?? [];
           const first = messages[0];
           const last = messages.at(-1);
@@ -617,7 +652,7 @@ export const gmailTools: ToolDef[] = [
     name: "send_message",
     title: "Send an email",
     description:
-      "Sends an email from the user's Gmail: plain text, or with htmlBody and attachments (inline images too). Every send waits for the user's approval first. To reply in a thread, pass replyToMessageId.",
+      "Sends an email from the user's Gmail: plain text, or with htmlBody and attachments (inline images too). Whether a send waits for the user's approval first depends on the gateway's policy, so don't count on it. To reply in a thread, pass replyToMessageId.",
     inputSchema: {
       type: "object",
       properties: composeProperties,

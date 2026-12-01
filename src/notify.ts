@@ -18,9 +18,11 @@ export function createNtfyNotifier(options: {
   const log = options.log ?? silentLogger;
   const doFetch = options.fetch ?? fetch;
   return async ({ title, clickUrl }) => {
-    const topic = readSecretFile(options.topicFile)?.trim();
-    if (!topic) return;
     try {
+      // Inside the try: the gateway doesn't await this, so a topic file that
+      // can't be read must not become an unhandled rejection.
+      const topic = readSecretFile(options.topicFile)?.trim();
+      if (!topic) return;
       // JSON publishing keeps non-ASCII titles out of HTTP headers.
       const response = await doFetch(NTFY_URL, {
         method: "POST",

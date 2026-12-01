@@ -6,6 +6,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 
 import { ID_PATTERN } from "./config.ts";
+import { type Logger, consoleLogger, errorMessage } from "./log.ts";
 import { writeSecretFile } from "./secretFiles.ts";
 
 const TOKEN_PATTERN = /^cn_([a-z0-9][a-z0-9-]{0,31})_([0-9a-f]{64})$/;
@@ -104,15 +105,18 @@ export function verifyToken(secrets: AgentSecrets, token: string): string | null
 
 /**
  * Reads secrets/agents.json again whenever it changes on disk, so
- * `connectors agent add` takes effect without a restart.
+ * `connectors agent add` takes effect without a restart. A file it can't
+ * read (cut short by a power cut, say) keeps the tokens from before.
  */
 export class TokenStore {
   private secrets: AgentSecrets = { version: 1, agents: {} };
   private stamp = "";
   private readonly path: string;
+  private readonly log: Logger;
 
-  constructor(path: string) {
+  constructor(path: string, log: Logger = consoleLogger) {
     this.path = path;
+    this.log = log;
   }
 
   current(): AgentSecrets {
@@ -124,8 +128,15 @@ export class TokenStore {
       // No file yet means no agents.
     }
     if (stamp !== this.stamp) {
-      this.secrets = readAgentSecrets(this.path);
+      // Stamped first, so a bad file is read once, not on every request.
       this.stamp = stamp;
+      try {
+        this.secrets = readAgentSecrets(this.path);
+      } catch (error) {
+        // Not the parse error's text: it quotes the file.
+        const why = error instanceof SyntaxError ? "it isn't valid JSON" : errorMessage(error);
+        this.log.error(`Couldn't read ${this.path} (${why}), so agents keep the tokens from before.`);
+      }
     }
     return this.secrets;
   }

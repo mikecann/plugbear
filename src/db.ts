@@ -201,7 +201,8 @@ export class Store {
         call.agent,
         call.tailscaleLogin ?? null,
         call.upstream ?? null,
-        call.tool,
+        // An unknown tool's name is whatever the agent sent, so it's cut too.
+        truncateUtf8(call.tool, 200),
         argsJson,
         argsSha256,
         call.decision,
@@ -237,6 +238,13 @@ export class Store {
       ORDER BY ts DESC, id DESC LIMIT ?`;
     params.push(filter.limit ?? 200);
     return this.db.prepare(sql).all(...params) as unknown as CallRecord[];
+  }
+
+  /** The call log's row for an approved call's run, once that run has ended. */
+  approvedRun(approvalId: string): CallRecord | undefined {
+    return this.db
+      .prepare("SELECT * FROM calls WHERE decision = 'approved' AND approvalId = ? ORDER BY id DESC LIMIT 1")
+      .get(approvalId) as CallRecord | undefined;
   }
 
   lastCallByAgent(): Map<string, number> {

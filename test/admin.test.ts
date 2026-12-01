@@ -5,8 +5,9 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
 import { Approvals, GROUP_GAP_MS, MAX_GROUP_SIZE } from "../src/approvals.ts";
+import { OAUTH_STATE_TTL_MS } from "../src/http.ts";
 import { issueToken, removeToken } from "../src/tokens.ts";
-import { type Gateway, adminHeaders, csrfFrom, legacyClient, postForm, startGateway, stdioUpstream, textOf } from "./helpers.ts";
+import { type Gateway, adminHeaders, csrfFrom, legacyClient, postForm, rawGet, startGateway, stdioUpstream, textOf } from "./helpers.ts";
 
 describe("admin pages", () => {
   let gateway: Gateway;
@@ -49,6 +50,18 @@ describe("admin pages", () => {
     // Logins compare without case.
     const upper = await fetch(`${gateway.url}/admin`, { headers: { "Tailscale-User-Login": "SAM@Example.com" } });
     assert.equal(upper.status, 200);
+  });
+
+  it("refuses another Host, so a DNS-rebinding page can't read the pages", async () => {
+    const port = new URL(gateway.url).port;
+    for (const path of ["/admin", `/approvals/${approvalId}`, "/oauth/callback?state=x"]) {
+      const evil = await rawGet(`${gateway.url}${path}`, adminHeaders({ host: `evil.example:${port}` }));
+      assert.equal(evil.status, 403, path);
+      assert.match(evil.body, /Open this page through Tailscale/);
+    }
+    // The public URL's host is the one tailscale serve passes on.
+    const ok = await rawGet(`${gateway.url}/admin`, adminHeaders({ host: `127.0.0.1:${port}` }));
+    assert.equal(ok.status, 200);
   });
 
   it("shows services, agents and pending approvals", async () => {
@@ -135,6 +148,17 @@ describe("admin pages", () => {
 
   it("404s an unknown approval", async () => {
     assert.equal((await fetch(`${gateway.url}/approvals/ap_nope`, { headers: adminHeaders() })).status, 404);
+  });
+
+  it("says so when a sign-in comes back for a service that's no longer set up", async () => {
+    // Started before the service left the config and the gateway restarted.
+    gateway.store.insertOAuthState("state-for-gone", "gone", Date.now(), OAUTH_STATE_TTL_MS);
+    const response = await fetch(`${gateway.url}/oauth/callback?state=state-for-gone&code=x`, {
+      headers: adminHeaders(),
+      redirect: "manual",
+    });
+    assert.equal(response.status, 404);
+    assert.match(await response.text(), /There&#39;s no service with that name\./);
   });
 
   it("folds the setup checklist to one line when everything is done", async () => {

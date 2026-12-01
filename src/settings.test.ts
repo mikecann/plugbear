@@ -43,6 +43,13 @@ describe("settings", () => {
     assert.equal(settings.ownerName, "Sam");
   });
 
+  it("keeps tailscale mode on loopback too, behind tailscale serve", () => {
+    const file = { mode: "tailscale" as const, publicUrl: "https://studio.example.ts.net:8443" };
+    assert.throws(() => resolveSettings({ ...file, host: "0.0.0.0" }, {}), /127\.0\.0\.1 only/);
+    assert.throws(() => resolveSettings(file, { CONNECTORS_HOST: "100.64.0.1" }), /127\.0\.0\.1 only/);
+    assert.equal(resolveSettings(file, {}).host, "127.0.0.1");
+  });
+
   it("lets flags beat the environment and the environment beat the file", () => {
     const file = { mode: "tailscale" as const, publicUrl: "https://a.example.ts.net:8443", adminLogins: ["a@example.com"] };
     const env = { CONNECTORS_PUBLIC_URL: "https://b.example.ts.net:8443", CONNECTORS_ADMIN_LOGINS: "b@example.com, c@example.com" };

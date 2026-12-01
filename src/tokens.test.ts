@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
+import { memoryLogger } from "./log.ts";
 import {
   TokenExistsError,
   TokenStore,
@@ -80,5 +81,25 @@ describe("agent tokens", () => {
     const rotated = issueToken(path, "codex", { rotate: true });
     assert.equal(store.verify(token), null);
     assert.equal(store.verify(rotated), "codex");
+  });
+
+  it("keep working from the last good copy when agents.json is cut short", () => {
+    const path = tempFile();
+    const token = issueToken(path, "codex", { rotate: false });
+    const log = memoryLogger();
+    const store = new TokenStore(path, log);
+    assert.equal(store.verify(token), "codex");
+    const good = readFileSync(path, "utf8");
+    writeFileSync(path, "");
+    assert.equal(store.verify(token), "codex");
+    assert.equal(store.has("codex"), true);
+    // Said once, not on every request, and without the file's contents.
+    assert.equal(log.lines.length, 1);
+    assert.match(log.lines[0]!, /^error .*agents\.json/);
+    // A good file is picked up again.
+    writeFileSync(path, good);
+    const rotated = issueToken(path, "codex", { rotate: true });
+    assert.equal(store.verify(rotated), "codex");
+    assert.equal(store.verify(token), null);
   });
 });

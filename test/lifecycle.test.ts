@@ -1,6 +1,7 @@
 // Upstreams changing while agents are connected: tool list changes reaching
 // clients, the refresh paths, an upstream that forgets our session, a slow
-// upstream at start, and a restart in the middle of a held call.
+// upstream at start, an upstream without a sign-in that refuses us, and a
+// restart in the middle of a held call.
 
 import assert from "node:assert/strict";
 import { createServer, type Socket } from "node:net";
@@ -93,6 +94,72 @@ describe("tool list changes", () => {
     } finally {
       fake.state = "ready";
     }
+  });
+
+  it("doesn't reconnect under a running call when the tool-list refresh fails, and reconnects once it ends", async () => {
+    const remote = gateway.manager.get("remote")!;
+    let started = false;
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => (finish = resolve));
+    http.addTool("slow_job", async () => {
+      started = true;
+      await finished;
+    });
+    await until(() => remote.tools.some((tool) => tool.name === "remote__slow_job"), 10_000, "the slow tool");
+    const client = await legacyClient(gateway, "codex");
+    const call = client.callTool({ name: "remote__slow_job", arguments: {} });
+    await until(() => started, 5_000, "the call to start");
+    const readyBefore = remote.readyAt;
+    http.refuse({ status: 500, method: "tools/list" });
+    try {
+      await gateway.manager.refreshAll();
+    } finally {
+      http.refuse();
+    }
+    assert.equal(remote.readyAt, readyBefore, "reconnected while the call was running");
+    finish();
+    const result = await call;
+    assert.equal(textOf(result), "slow_job ok");
+    await until(() => remote.readyAt !== readyBefore && remote.state === "ready", 10_000, "a reconnect after the call");
+    await client.close();
+  });
+});
+
+describe("an upstream without a sign-in that refuses us", () => {
+  let gateway: Gateway;
+  let http: FakeHttpUpstream;
+
+  before(async () => {
+    http = await startFakeHttpUpstream();
+    gateway = await startGateway({
+      upstreams: [{ id: "open", title: "Open", prefix: "open", type: "http", url: http.url, auth: { type: "none" } }],
+    });
+  });
+
+  after(async () => {
+    await gateway?.close();
+    await http?.close();
+  });
+
+  it("treats a 401 or 403 as an error to retry, since there's no sign-in to offer", async () => {
+    const open = gateway.manager.get("open")!;
+    assert.equal(open.state, "ready");
+    const client = await legacyClient(gateway, "codex");
+    http.refuse({ status: 403 });
+    try {
+      const refused = await client.callTool({ name: "open__echo", arguments: { text: "x" } });
+      assert.equal(refused.isError, true);
+      assert.notEqual(open.state, "needs_sign_in");
+      // The ten-minute refresh finds it still refused and reconnects with backoff.
+      await gateway.manager.refreshAll();
+      assert.equal(open.state, "error");
+    } finally {
+      http.refuse();
+    }
+    await gateway.manager.refreshAll();
+    assert.equal(open.state, "ready");
+    assert.equal(textOf(await client.callTool({ name: "open__echo", arguments: { text: "back" } })), "http echo: back");
+    await client.close();
   });
 });
 
