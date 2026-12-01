@@ -12,6 +12,7 @@
 #   scripts/deploy.sh --rollback    go back to the previous release
 #   scripts/deploy.sh --no-publish  leave `tailscale serve` alone
 #   scripts/deploy.sh --dry-run     build and stage, then stop before the target
+#   scripts/deploy.sh --allow-dirty deploy with uncommitted changes (refused otherwise)
 #
 # The first deploy to a machine also writes its settings.json (connectors
 # init), from these options; later deploys leave it alone:

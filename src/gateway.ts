@@ -53,9 +53,9 @@ export function instructionsFor(
   const list = services.length ? ` (${services.join(", ")})` : "";
   return (
     `Connectors gives you ${owner.possessive} services${list} through one server. ` +
-    `Tools are named <service>${sep}<tool>. Some calls, like sending or deleting things, wait for ${owner.name} to approve them: ` +
+    `Each tool's name starts with its service's prefix, as listed, then the tool: <prefix>${sep}<tool>. Some calls, like sending or deleting things, wait for ${owner.name} to approve them: ` +
     `if a call says "Waiting for ${owner.name}", tell ${owner.name}, then call ${builtinName("await_approval", sep)} with the id it gives. ` +
-    `Never try to approve a call yourself. A service that isn't signed in has only a <service>${sep}sign_in tool, ` +
+    `Never try to approve a call yourself. A service that isn't signed in has only a <prefix>${sep}sign_in tool, ` +
     `whose description has the link to give ${owner.name}. Call ${builtinName("status", sep)} to see which services are signed in.`
   );
 }
@@ -214,12 +214,12 @@ export class Gateway {
     return `${this.owner.Name} approved this call, but it wasn't picked up within an hour, so it didn't run. Make the call again if it's still needed.`;
   }
 
-  /** Titles of the services an agent can use, for the server instructions. */
+  /** The services an agent can use and their tool prefixes ("Cloudflare: cf__"), for the server instructions. */
   serviceTitles(agent: AgentConfig): string[] {
     return this.deps.manager
       .forAgent(agent)
       .filter((connection) => connection.state !== "disabled")
-      .map((connection) => connection.config.title);
+      .map((connection) => `${connection.config.title}: ${connection.config.prefix}${agent.toolSeparator}`);
   }
 
   adminUrl(): string {

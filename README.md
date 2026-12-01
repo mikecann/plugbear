@@ -212,8 +212,9 @@ and waits for `/health` to report the new release. If it doesn't come up,
 releases that have served `/health` are kept as rollback targets (the live
 one and two more). A deploy never touches `config/`, `secrets/` or
 `state/`. A restart answers held calls at once with their approval id, so
-agents can still await them afterwards. Other options: `--skip-checks`,
-`--dry-run`, `--no-publish`, `--host <host>`, `--local`.
+agents can still await them afterwards. It refuses a working tree with
+uncommitted changes unless you pass `--allow-dirty`. Other options:
+`--skip-checks`, `--dry-run`, `--no-publish`, `--host <host>`, `--local`.
 
 ## Add a service
 
@@ -382,7 +383,8 @@ covered.
 
 What it protects against: an agent sending something by mistake. An email,
 a message, a deleted page or a changed permission waits for you, and the
-call log shows exactly what each agent sent.
+call log shows what each agent sent (up to 16 KB of arguments per call, with
+password- and token-like fields hidden).
 
 What it doesn't protect against: a rogue program running as you, on the
 machine where your agents run. It can read the agents' tokens from the
@@ -463,10 +465,12 @@ used. Environment variables (`CONNECTORS_MODE`, `CONNECTORS_PORT`,
 `CONNECTORS_PUBLIC_URL`, `CONNECTORS_ADMIN_LOGINS`, `CONNECTORS_OWNER`)
 override the file, for testing.
 
-Check on it:
+Check on it, on the Mac the gateway runs on (with a remote gateway the
+installer doesn't put `connectors` on your own Mac; use
+`ssh <host> '"$HOME/Library/Application Support/Connectors/bin/connectors" status'`):
 
 ```bash
-connectors status                   # services, approvals waiting, calls today
+connectors status                   # services, approvals waiting, calls in the last 24 hours
 curl -s http://127.0.0.1:8795/health
 tail -n 50 ~/Library/Logs/connectors.log
 ```

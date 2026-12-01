@@ -1,14 +1,17 @@
 #!/bin/zsh
-# slack-post: post a message to Slack as Mike, through Codex's Slack app.
+# slack-post: post one of Mike's OKed automated messages to Slack, through Codex's Slack app.
+# Only the channels in 'allowed' below work (the daily #threadbear changes post, and
+# Mike's DM for testing). For anything else, put a draft in your reply for Mike to paste.
 #
 #   slack-post <channel id> <message file>       posts the file's text, prints the permalink
-#   slack-post <channel id> <file> <thread ts>   posts it as a reply in that thread
+#   slack-post <channel id> <file> <thread ts>   replies in that thread (Mike's DM only)
 #
 # The file is plain Slack text: <https://url|label> links, "• " bullets, **bold**.
 # (The send tool reads *x* as italics, so bold needs two stars.)
 # Codex adds a "Sent using @ChatGPT" line under every message; it can't be turned off.
-# Exit 0: sent, permalink printed. 1: not sent. 2: bad arguments. 3: unknown or
-# misdirected (check the channel before running it again, or it may post twice).
+# Exit 0: sent, permalink printed. 1: not sent. 2: bad arguments, or a channel or
+# thread that isn't allowed. 3: unknown or misdirected (check the channel before
+# running it again, or it may post twice).
 # Each run's brief, events and errors stay in ~/Library/Logs/slack-post/.
 #
 # Why this exists: slack-read is read-only on purpose, and Connectors has no
@@ -24,7 +27,7 @@ emulate -L zsh
 setopt pipe_fail
 
 if [[ $# -lt 2 || $1 == -h || $1 == --help ]]; then
-  sed -n '2,12p' $0 | sed 's/^# \{0,1\}//'
+  sed -n '2,16p' $0 | sed 's/^# \{0,1\}//'
   exit 0
 fi
 channel=$1 file=$2 thread=${3:-}

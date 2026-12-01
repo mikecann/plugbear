@@ -378,7 +378,7 @@ const UPLOAD_HELP =
   "Authorization: Bearer token, and use the uploadId it answers with. On a Mac wired by Connectors' install-clients, " +
   "the token is in the Keychain: curl -sS --data-binary @shot.png -H 'Content-Type: image/png' " +
   "-H \"Authorization: Bearer $(security find-generic-password -s connectors -a <your agent id> -w)\" " +
-  `'${process.env.CONNECTORS_UPLOAD_URL || "<uploads URL>"}?filename=shot.png'. connectors__status says your agent id. Uploads last a day.`;
+  `'${process.env.CONNECTORS_UPLOAD_URL || "<uploads URL>"}?filename=shot.png'. Connectors' status tool says your agent id. Uploads last a day.`;
 
 const composeProperties = {
   to: { ...addressSchema, description: "Recipients. Email addresses, like \"Ann <ann@example.com>\" or ann@example.com." },

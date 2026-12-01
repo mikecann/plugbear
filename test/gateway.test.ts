@@ -372,6 +372,17 @@ describe("gateway over /mcp", () => {
     await client.close();
   });
 
+  // "Tools are named <service>__<tool>" with only titles listed sent agents to
+  // cloudflare__ or gmail__ when the tools are cf__ and gmailwork__.
+  it("names each service's tool prefix in the server instructions", async () => {
+    const grok = await legacyClient(gateway, "grok");
+    const text = grok.getInstructions() ?? "";
+    assert.match(text, /Fake stdio: fake_/);
+    assert.match(text, /<prefix>_sign_in/);
+    assert.ok(!text.includes("Remote (work)"));
+    await grok.close();
+  });
+
   it("reconnects when an upstream drops its session and retries the call", async () => {
     const client = await legacyClient(gateway, "codex");
     http.dropSessions();

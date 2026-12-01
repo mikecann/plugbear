@@ -105,8 +105,8 @@ tools and registered none of them; the model then reported the tools as
 missing. In one of three runs it retried 80 seconds later over 2025-03-26 and
 the calls went through; in the others it gave up.
 
-Fix: agents can set `"toolSeparator": "_"` in `config/agents.json` (set for
-`grok`). That agent sees `fake_echo`, `deepwiki_read_wiki_structure`,
+Fix: agents can set `"toolSeparator": "_"` in `config/agents.json` (the README's
+agents.json example sets it for `grok`). That agent sees `fake_echo`, `deepwiki_read_wiki_structure`,
 `connectors_await_approval` and `connectors_status`, with no `__` anywhere
 (runs of underscores in upstream names are collapsed, and hashed long names
 never end in `__`). Policy rules, the call log, approvals and pushes still use

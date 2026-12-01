@@ -38,7 +38,7 @@ const HELP = `connectors ${VERSION}: one MCP gateway for every agent
 
 Usage:
   connectors serve [--port 8795] [--host 127.0.0.1] [--public-url URL]
-  connectors init [--mode local|tailscale] [--admin-login LOGIN] [--public-url URL] [--owner NAME]
+  connectors init [--mode local|tailscale] [--admin-login LOGIN] [--public-url URL] [--owner NAME] [--port 8795]
                                   Write settings.json and agents.json into the config folder if they're missing
   connectors open [PATH] [--print] Open the admin pages (or PATH, like /admin/connect/notion) signed in
   connectors agent add <id>       Make a token for an agent in agents.json and print it once
@@ -46,7 +46,9 @@ Usage:
   connectors agent remove <id>    Delete an agent's token
   connectors agent list [--json]  Show agents, whether each has a token, and what it can use
   connectors settings [--json]    Show the settings in effect and which config files are used
-  connectors status [--json]      Show the running server's upstreams, approvals and recent calls
+  connectors status [--json] [--url URL]
+                                  Show the running server's upstreams, approvals and recent calls
+                                  (--url: another gateway; the counts come from this Mac's data folder)
 
 Options for every command:
   --home DIR        Data folder (default ~/Library/Application Support/Connectors, or CONNECTORS_HOME)
