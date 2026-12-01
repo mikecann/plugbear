@@ -552,14 +552,17 @@ export class UpstreamConnection {
       }
     }
     const client = this.client;
-    if (generation !== this.generation || !client) return;
+    // A call can also have found it signed out meanwhile, without a new
+    // generation: that state stands too.
+    const current = () => generation === this.generation && this.state === "ready";
+    if (!current() || !client) return;
     try {
       const { tools } = await client.listTools(undefined, { timeout: LIST_TIMEOUT_MS });
-      if (generation !== this.generation) return;
+      if (!current()) return;
       this.applyTools(tools);
     } catch (error) {
       // A client that was replaced or closed meanwhile isn't this one's to fix.
-      if (generation !== this.generation) return;
+      if (!current()) return;
       this.log.warn(`${this.id}: refreshing tools failed: ${errorMessage(error)}`);
       // Reconnecting would cut off calls still running on this client; the
       // last one to finish reconnects instead.

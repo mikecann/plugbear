@@ -172,10 +172,17 @@ describe("upstream OAuth sign-in", () => {
   it("keeps the sign-in when a refresh fails for a moment, and refreshes on the next call", async () => {
     const client = await legacyClient(gateway, "codex");
     const refreshes = fake.stats.refreshes;
-    // A 503 page from the token endpoint, then an OAuth error that isn't about the grant.
-    for (const error of [undefined, "temporarily_unavailable"]) {
+    // A 503 page from the token endpoint, an OAuth error that isn't about the
+    // grant, a rate limit, and a gateway's own JSON error on a 503.
+    const blips: [string | undefined, number | undefined][] = [
+      [undefined, undefined],
+      ["temporarily_unavailable", undefined],
+      [undefined, 429],
+      ["service_unavailable", 503],
+    ];
+    for (const [error, status] of blips) {
       fake.expireAccessTokens();
-      fake.failRefreshes(1, error);
+      fake.failRefreshes(1, error, status);
       const failed = await client.callTool({ name: "secure__echo", arguments: { text: "x" } });
       assert.equal(failed.isError, true);
       assert.doesNotMatch(textOf(failed), /needs signing in/);
@@ -183,7 +190,7 @@ describe("upstream OAuth sign-in", () => {
       assert.ok(JSON.parse(readFileSync(tokenFile(), "utf8")).tokens[fake.origin].refresh_token, "kept the refresh token");
       assert.equal(textOf(await client.callTool({ name: "secure__echo", arguments: { text: "again" } })), "oauth echo: again");
     }
-    assert.equal(fake.stats.refreshes, refreshes + 2);
+    assert.equal(fake.stats.refreshes, refreshes + blips.length);
     assert.equal(gateway.manager.get("secure")?.state, "ready");
     await client.close();
   });

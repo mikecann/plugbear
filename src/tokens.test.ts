@@ -108,7 +108,7 @@ describe("agent tokens", () => {
     const token = issueToken(path, "codex", { rotate: false });
     const store = new TokenStore(path, memoryLogger());
     assert.equal(store.verify(token), "codex");
-    for (const wrong of ["[]", "123", '"bad"', '{"version":1,"agents":"bad"}']) {
+    for (const wrong of ["[]", "123", '"bad"', "{}", '{"version":1}', '{"agents":null}', '{"version":1,"agents":"bad"}']) {
       writeFileSync(path, wrong);
       assert.equal(store.verify(token), "codex", wrong);
     }

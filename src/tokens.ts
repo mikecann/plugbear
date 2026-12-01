@@ -39,7 +39,7 @@ export function parseToken(token: string): { agentId: string } | null {
 export function readAgentSecrets(path: string): AgentSecrets {
   if (!existsSync(path)) return { version: 1, agents: {} };
   const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
-  const agents = isPlainObject(parsed) ? (parsed.agents ?? {}) : undefined;
+  const agents = isPlainObject(parsed) ? parsed.agents : undefined;
   // Read as no agents, a file of the wrong shape would sign every agent out
   // (and the CLI would write that back), so it's refused like bad JSON.
   if (!isPlainObject(agents)) throw new Error("it isn't an object with an agents object");
@@ -119,6 +119,7 @@ export function verifyToken(secrets: AgentSecrets, token: string): string | null
 export class TokenStore {
   private secrets: AgentSecrets = { version: 1, agents: {} };
   private stamp = "";
+  private reported = "";
   private readonly path: string;
   private readonly log: Logger;
 
@@ -139,13 +140,21 @@ export class TokenStore {
     }
     if (stamp !== this.stamp) {
       // Stamped first, so a bad file is read once, not on every request.
+      const previous = this.stamp;
       this.stamp = stamp;
       try {
         this.secrets = readAgentSecrets(this.path);
       } catch (error) {
-        // Not the parse error's text: it quotes the file.
-        const why = error instanceof SyntaxError ? "it isn't valid JSON" : errorMessage(error);
-        this.log.error(`Couldn't read ${this.path} (${why}), so agents keep the tokens from before.`);
+        // A read that failed (no permission, out of file handles) says
+        // nothing about the file, so the next request tries it again.
+        if ((error as NodeJS.ErrnoException).code !== undefined) this.stamp = previous;
+        // Said once per version of the file. Not the parse error's text: it
+        // quotes the file.
+        if (stamp !== this.reported) {
+          this.reported = stamp;
+          const why = error instanceof SyntaxError ? "it isn't valid JSON" : errorMessage(error);
+          this.log.error(`Couldn't read ${this.path} (${why}), so agents keep the tokens from before.`);
+        }
       }
     }
     return this.secrets;

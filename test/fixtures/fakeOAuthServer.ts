@@ -26,7 +26,7 @@ export type FakeOAuthUpstream = {
   revokeRefreshTokens(): void;
   // The next `times` refreshes fail without spending the refresh token: a
   // 503 with an HTML page, or a 400 with this OAuth error code.
-  failRefreshes(times: number, error?: string): void;
+  failRefreshes(times: number, error?: string, status?: number): void;
   close(): Promise<void>;
 };
 
@@ -49,7 +49,7 @@ export async function startFakeOAuthUpstream(): Promise<FakeOAuthUpstream> {
   const accessTokens = new Map<string, { expiresAt: number }>();
   const refreshTokens = new Map<string, { clientId: string }>();
   let origin = "";
-  let refreshFailures: { times: number; error?: string } = { times: 0 };
+  let refreshFailures: { times: number; error?: string; status?: number } = { times: 0 };
 
   const fake: FakeOAuthUpstream = {
     origin: "",
@@ -62,8 +62,8 @@ export async function startFakeOAuthUpstream(): Promise<FakeOAuthUpstream> {
     revokeRefreshTokens() {
       refreshTokens.clear();
     },
-    failRefreshes(times: number, error?: string) {
-      refreshFailures = { times, error };
+    failRefreshes(times: number, error?: string, status?: number) {
+      refreshFailures = { times, error, status };
     },
     close: async () => {},
   };
@@ -144,8 +144,8 @@ export async function startFakeOAuthUpstream(): Promise<FakeOAuthUpstream> {
       if (form.get("grant_type") === "refresh_token") {
         if (refreshFailures.times > 0) {
           refreshFailures.times -= 1;
-          if (refreshFailures.error) return json(res, 400, { error: refreshFailures.error });
-          res.writeHead(503, { "content-type": "text/html" }).end("<html><body>Service Unavailable</body></html>");
+          if (refreshFailures.error) return json(res, refreshFailures.status ?? 400, { error: refreshFailures.error });
+          res.writeHead(refreshFailures.status ?? 503, { "content-type": "text/html" }).end("<html><body>Service Unavailable</body></html>");
           return;
         }
         const refresh = refreshTokens.get(form.get("refresh_token") ?? "");

@@ -97,8 +97,15 @@ where="channel $channel"
 # Slack could steer it to them. So every server config.toml defines is off
 # for this run. Ones a Codex plugin brings can't be turned off this way.
 mcp_off=()
-for name in ${(f)"$(tr -d '\r' < ${CODEX_HOME:-$HOME/.codex}/config.toml 2>/dev/null | sed -n -E 's/^[[:space:]]*\[[[:space:]]*mcp_servers[[:space:]]*\.[[:space:]]*"?([A-Za-z0-9_-]+)"?[[:space:]]*\][[:space:]]*(#.*)?$/\1/p')"}; do
-  [[ -n $name ]] && mcp_off+=(-c "mcp_servers.$name.enabled=false")
+for name in ${(f)"$(tr -d '\r' 2>/dev/null < ${CODEX_HOME:-$HOME/.codex}/config.toml | sed -n -E $'s/^[[:space:]]*\\[[[:space:]]*mcp_servers[[:space:]]*\\.[[:space:]]*("([^"]*)"|\'([^\']*)\'|([A-Za-z0-9_-]+))[[:space:]]*\\][[:space:]]*(#.*)?$/\\2\\3\\4/p')"}; do
+  [[ -n $name ]] || continue
+  # -c can't name a server with other characters, so rather than run with
+  # one left on, don't run.
+  if [[ ! $name =~ '^[A-Za-z0-9_-]+$' ]]; then
+    print -u2 "slack-post: Codex's config.toml has an MCP server named \"$name\", which this can't turn off for its run. Rename it to letters, digits, - and _."
+    exit 1
+  fi
+  mcp_off+=(-c "mcp_servers.$name.enabled=false")
 done
 
 # --json gives the tool calls and their results, so success is judged from the

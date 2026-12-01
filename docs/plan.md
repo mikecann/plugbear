@@ -263,10 +263,11 @@ Sentry, Cloudflare, Gmail and Calendar present with `"enabled": false`):
   every Connect; found in review with a real browser).
 - Refresh tokens through the SDK. When the provider refuses a refresh
   (`invalid_grant`, `invalid_client` and the like), mark the upstream
-  "needs sign-in" and keep serving the others. A refresh that fails
-  otherwise (a network error, a 5xx page, `temporarily_unavailable`) keeps
-  the tokens: the call fails with "Couldn't refresh the sign-in", and the
-  next call or reconnect tries again. Added after review: at most
+  "needs sign-in" and keep serving the others. A refresh request that gets
+  no answer, a 5xx, a 408 or 429, or `temporarily_unavailable` keeps the
+  tokens: the call fails with "Couldn't refresh the sign-in", and the next
+  call or reconnect tries again. Anything else, such as a server asking for
+  a new scope, still means "needs sign-in". Added after review: at most
   one refresh per upstream at a time. Calls whose 401 arrives during a
   refresh wait for it, because providers that rotate refresh tokens (OAuth
   2.1 requires it for public clients) reject the second use of one, and the
