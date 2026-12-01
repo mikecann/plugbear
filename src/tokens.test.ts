@@ -102,4 +102,15 @@ describe("agent tokens", () => {
     assert.equal(store.verify(rotated), "codex");
     assert.equal(store.verify(token), null);
   });
+
+  it("keep the last good copy when agents.json is valid JSON of the wrong shape", () => {
+    const path = tempFile();
+    const token = issueToken(path, "codex", { rotate: false });
+    const store = new TokenStore(path, memoryLogger());
+    assert.equal(store.verify(token), "codex");
+    for (const wrong of ["[]", "123", '"bad"', '{"version":1,"agents":"bad"}']) {
+      writeFileSync(path, wrong);
+      assert.equal(store.verify(token), "codex", wrong);
+    }
+  });
 });

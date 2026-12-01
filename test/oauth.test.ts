@@ -188,6 +188,21 @@ describe("upstream OAuth sign-in", () => {
     await client.close();
   });
 
+  it("still asks for a sign-in when a refresh fails for a reason that isn't a blip", async () => {
+    const client = await legacyClient(gateway, "codex");
+    fake.expireAccessTokens();
+    // Not about the server's own trouble, so a retry wouldn't help.
+    fake.failRefreshes(1, "invalid_scope");
+    const failed = await client.callTool({ name: "secure__echo", arguments: { text: "x" } });
+    assert.equal(failed.isError, true);
+    assert.equal(gateway.manager.get("secure")?.state, "needs_sign_in");
+    // Its tokens are still there, so a reconnect brings it back for the
+    // tests after this one.
+    await gateway.manager.get("secure")!.connect();
+    assert.equal(gateway.manager.get("secure")?.state, "ready");
+    await client.close();
+  });
+
   it("marks the upstream as needing sign-in when refresh is refused, and keeps the others going", async () => {
     fake.expireAccessTokens();
     fake.revokeRefreshTokens();

@@ -38,8 +38,16 @@ export function parseToken(token: string): { agentId: string } | null {
 
 export function readAgentSecrets(path: string): AgentSecrets {
   if (!existsSync(path)) return { version: 1, agents: {} };
-  const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<AgentSecrets>;
-  return { version: 1, agents: parsed.agents ?? {} };
+  const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+  const agents = isPlainObject(parsed) ? (parsed.agents ?? {}) : undefined;
+  // Read as no agents, a file of the wrong shape would sign every agent out
+  // (and the CLI would write that back), so it's refused like bad JSON.
+  if (!isPlainObject(agents)) throw new Error("it isn't an object with an agents object");
+  return { version: 1, agents: agents as AgentSecrets["agents"] };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function writeAgentSecrets(path: string, secrets: AgentSecrets): void {
@@ -124,8 +132,10 @@ export class TokenStore {
     try {
       const stat = statSync(this.path);
       stamp = `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
-    } catch {
-      // No file yet means no agents.
+    } catch (error) {
+      // No file yet means no agents. Any other failure (no permission, out
+      // of file handles) says nothing about the tokens, so they stay.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return this.secrets;
     }
     if (stamp !== this.stamp) {
       // Stamped first, so a bad file is read once, not on every request.

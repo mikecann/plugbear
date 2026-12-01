@@ -114,7 +114,7 @@ const eventProperties = {
   attendees: {
     type: "array",
     items: { type: "string" },
-    description: "Guests' email addresses. Events with guests wait for the user's approval.",
+    description: "Guests' email addresses. Events with guests may wait for the user's approval, depending on the gateway's policy.",
   },
   notifyGuests: {
     type: "boolean",
@@ -285,7 +285,7 @@ export const calendarTools: ToolDef[] = [
       if (existing.length && !body.attendees?.length) {
         throw new ArgError(
           `This event has guests (${existing.join(", ")}), so changing it reaches them. ` +
-            "Call again with the full attendees list (the same one if it isn't changing) so the user can approve the change. " +
+            "Call again with the full attendees list (the same one if it isn't changing), so the guest rules apply to the change. " +
             "To remove every guest, ask the user to do it in Google Calendar.",
         );
       }

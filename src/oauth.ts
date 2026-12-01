@@ -236,9 +236,14 @@ export class FileOAuthProvider implements OAuthClientProvider {
  * grant or the client (a network blip, a 5xx page, temporarily_unavailable)
  * keeps the tokens: the SDK only deletes them on those two. It then falls
  * back to a new authorization, which a background connect can't do
- * (NeedsSignInError), or rethrows the OAuth error. Either way, while the
- * refresh token is still here it's an error to retry, not a sign-out.
+ * (NeedsSignInError), or rethrows the OAuth error. When it was the refresh
+ * request itself that failed that way, and the refresh token is still here,
+ * it's an error to retry, not a sign-out. Anything else, such as a server
+ * asking for a new scope, still needs signing in.
  */
+// OAuth errors a token endpoint sends for its own trouble, not the grant's.
+const TRANSIENT_OAUTH_ERRORS = new Set<string>(["temporarily_unavailable", "server_error"]);
+
 export function singleFlightAuth(provider: FileOAuthProvider): AuthProvider {
   let inflight: Promise<void> | undefined;
   return {
@@ -247,9 +252,27 @@ export function singleFlightAuth(provider: FileOAuthProvider): AuthProvider {
       if (inflight) return inflight;
       inflight = (async () => {
         const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(ctx.response);
-        const result = await auth(provider, { serverUrl: ctx.serverUrl, resourceMetadataUrl, scope, fetchFn: ctx.fetchFn }).catch(
+        // Notes whether a refresh request went out and failed in a way that
+        // says nothing about the grant: no answer, or a 5xx.
+        let refreshFailed = false;
+        const send: NonNullable<typeof ctx.fetchFn> = ctx.fetchFn ?? fetch;
+        const fetchFn: typeof send = async (input, init) => {
+          const refreshing = String(init?.body ?? "").includes("grant_type=refresh_token");
+          try {
+            const response = await send(input, init);
+            if (refreshing && response.status >= 500) refreshFailed = true;
+            return response;
+          } catch (error) {
+            if (refreshing) refreshFailed = true;
+            throw error;
+          }
+        };
+        const result = await auth(provider, { serverUrl: ctx.serverUrl, resourceMetadataUrl, scope, fetchFn }).catch(
           (error: unknown) => {
-            if ((error instanceof NeedsSignInError || error instanceof OAuthError) && provider.tokens()?.refresh_token) {
+            const transient =
+              (error instanceof NeedsSignInError && refreshFailed) ||
+              (error instanceof OAuthError && TRANSIENT_OAUTH_ERRORS.has(error.code));
+            if (transient && provider.tokens()?.refresh_token) {
               const detail = error instanceof OAuthError ? ` (${error.message})` : "";
               throw new Error(`Couldn't refresh the sign-in${detail}. Try again in a minute.`, { cause: error });
             }

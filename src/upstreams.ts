@@ -540,6 +540,8 @@ export class UpstreamConnection {
 
   async refreshTools(): Promise<void> {
     if (this.state !== "ready" || !this.client) return;
+    // Anything after an await answers only for the client it started on.
+    const generation = this.generation;
     if (this.account) {
       // Notices a revoked Google sign-in within the hour, not at the next call.
       try {
@@ -549,10 +551,15 @@ export class UpstreamConnection {
         this.log.warn(`${this.id}: refreshing the Google token failed: ${errorMessage(error)}`);
       }
     }
+    const client = this.client;
+    if (generation !== this.generation || !client) return;
     try {
-      const { tools } = await this.client.listTools(undefined, { timeout: LIST_TIMEOUT_MS });
+      const { tools } = await client.listTools(undefined, { timeout: LIST_TIMEOUT_MS });
+      if (generation !== this.generation) return;
       this.applyTools(tools);
     } catch (error) {
+      // A client that was replaced or closed meanwhile isn't this one's to fix.
+      if (generation !== this.generation) return;
       this.log.warn(`${this.id}: refreshing tools failed: ${errorMessage(error)}`);
       // Reconnecting would cut off calls still running on this client; the
       // last one to finish reconnects instead.
