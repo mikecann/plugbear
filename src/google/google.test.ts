@@ -10,17 +10,26 @@ import { MAX_ATTACHMENT_BYTES, UPLOAD_TTL_MS, saveUpload } from "../uploads.ts";
 
 import { ArgError, type ToolContext, type ToolDef, addressList, googleUrls } from "./api.ts";
 import { calendarTools, eventTime } from "./calendar.ts";
-import { attachmentsFrom, buildRawMessage, encodeHeader, gmailTools, htmlToText, messageContent } from "./gmail.ts";
+import {
+  attachmentsFrom,
+  buildRawMessage,
+  encodeHeader,
+  gmailTools,
+  htmlToText,
+  messageContent,
+  setMailWaitCheckMs,
+} from "./gmail.ts";
 
 const decode = (raw: string) => Buffer.from(raw, "base64url").toString("utf8");
 
 /** A tiny stand-in for Google's APIs on loopback: answer(method, path, body) gives the status and JSON. */
-async function tinyGoogle(answer: (method: string, path: string, body: unknown) => [number, unknown]) {
+async function tinyGoogle(answer: (method: string, path: string, body: unknown, query?: URLSearchParams) => [number, unknown]) {
   const server = createServer((req, res) => {
     let text = "";
     req.on("data", (chunk: Buffer) => (text += chunk));
     req.on("end", () => {
-      const [status, body] = answer(req.method!, new URL(req.url!, "http://x").pathname, text ? JSON.parse(text) : undefined);
+      const url = new URL(req.url!, "http://x");
+      const [status, body] = answer(req.method!, url.pathname, text ? JSON.parse(text) : undefined, url.searchParams);
       res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     });
   });
@@ -286,5 +295,38 @@ describe("Google API roots", () => {
       gmail: "http://127.0.0.1:9/gmail/v1",
       calendar: "http://127.0.0.1:9/calendar/v3",
     });
+  });
+});
+
+describe("Gmail wait_for_mail", () => {
+  it("starts from now, answers at once when inbox mail arrived, waits otherwise, and starts again when the place is too old", async () => {
+    setMailWaitCheckMs(20);
+    let history: { history?: unknown[]; historyId: string } = { historyId: "101" };
+    const asked: string[] = [];
+    const google = await tinyGoogle((_method, path, _body, query) => {
+      if (path === "/gmail/v1/users/me/profile") return [200, { historyId: "100" }];
+      if (path === "/gmail/v1/users/me/history") {
+        asked.push(String(query?.get("startHistoryId")));
+        if (query?.get("startHistoryId") === "old") return [404, { error: { message: "Requested entity was not found." } }];
+        assert.equal(query?.get("labelId"), "INBOX");
+        assert.equal(query?.get("historyTypes"), "messageAdded");
+        return [200, history];
+      }
+      return [404, {}];
+    });
+    try {
+      const wait = tool(gmailTools, "wait_for_mail");
+      assert.deepEqual(await wait.run({}, google.ctx), { historyId: "100", newMail: false });
+      const started = Date.now();
+      assert.deepEqual(await wait.run({ historyId: "100", waitSeconds: 0 }, google.ctx), { historyId: "101", newMail: false });
+      assert.ok(Date.now() - started < 1000);
+      setTimeout(() => (history = { historyId: "105", history: [{ messagesAdded: [{ message: { id: "m1" } }] }] }), 50);
+      assert.deepEqual(await wait.run({ historyId: "101", waitSeconds: 5 }, google.ctx), { historyId: "105", newMail: true });
+      assert.ok(asked.filter((id) => id === "101").length >= 2, "checked again while waiting");
+      assert.deepEqual(await wait.run({ historyId: "old" }, google.ctx), { historyId: "100", newMail: true });
+    } finally {
+      google.close();
+      setMailWaitCheckMs(5_000);
+    }
   });
 });

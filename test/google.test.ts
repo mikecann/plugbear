@@ -166,7 +166,7 @@ describe("Gmail and Google Calendar", () => {
 
     const statuses = await health();
     assert.equal(statuses.gmail!.state, "connected");
-    assert.equal(statuses.gmail!.tools, 7);
+    assert.equal(statuses.gmail!.tools, 8);
     assert.equal(statuses.gcal!.tools, 5);
     // /health is open on the tailnet: no email, no tokens.
     const raw = await (await fetch(`${gateway.url}/health`)).text();
@@ -184,6 +184,7 @@ describe("Gmail and Google Calendar", () => {
       "gmail__search_threads",
       "gmail__get_thread",
       "gmail__get_message",
+      "gmail__wait_for_mail",
       "gmail__list_labels",
       "gmail__create_draft",
       "gmail__update_draft",

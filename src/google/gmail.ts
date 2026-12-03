@@ -25,6 +25,11 @@ import {
 
 const MAX_BODY_CHARS = 20_000;
 const MAX_THREAD_CHARS = 60_000;
+// How often wait_for_mail asks Gmail what changed (2 quota units a time).
+let mailWaitCheckMs = 5_000;
+export function setMailWaitCheckMs(ms: number): void {
+  mailWaitCheckMs = ms;
+}
 
 type Header = { name: string; value: string };
 type Part = {
@@ -580,6 +585,53 @@ export const gmailTools: ToolDef[] = [
         withQuery(`${ctx.urls.gmail}/users/me/messages/${enc(reqString(args, "messageId"))}`, { format: "full" }),
       );
       return summarize(message, true);
+    },
+  },
+  {
+    name: "wait_for_mail",
+    title: "Wait for new Gmail mail",
+    description:
+      "Waits until a new message reaches the inbox, or waitSeconds pass, checking Gmail's change history every few seconds. Call it first without historyId to get one, then pass back the historyId each answer gives. newMail says whether anything arrived; read it with search_threads. For mail watchers that want to react within seconds without polling searches.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        historyId: { type: "string", description: "Where the last answer left off. Leave out to start from now." },
+        waitSeconds: { type: "integer", minimum: 0, maximum: 100, description: "How long to wait for mail (default 60)." },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    async run(args, ctx) {
+      const profile = async () =>
+        (await google<{ historyId?: string }>(ctx, "GET", `${ctx.urls.gmail}/users/me/profile`)).historyId ?? "";
+      let since = optString(args, "historyId");
+      if (!since) return { historyId: await profile(), newMail: false };
+      const deadline = Date.now() + (optInt(args, "waitSeconds", 0, 100) ?? 60) * 1000;
+      for (;;) {
+        let changes: { history?: { messagesAdded?: unknown[] }[]; historyId?: string };
+        try {
+          changes = await google(
+            ctx,
+            "GET",
+            withQuery(`${ctx.urls.gmail}/users/me/history`, {
+              startHistoryId: since,
+              historyTypes: "messageAdded",
+              labelId: "INBOX",
+              maxResults: 100,
+            }),
+          );
+        } catch (error) {
+          // Too old for Gmail to say what changed: start again from now, and
+          // say there may be mail, so the caller looks.
+          if (error instanceof GoogleApiError && error.status === 404) return { historyId: await profile(), newMail: true };
+          throw error;
+        }
+        if (changes.historyId) since = changes.historyId;
+        if ((changes.history ?? []).some((h) => (h.messagesAdded ?? []).length > 0)) return { historyId: since, newMail: true };
+        const left = deadline - Date.now();
+        if (left <= 0) return { historyId: since, newMail: false };
+        await new Promise((resolve) => setTimeout(resolve, Math.min(left, mailWaitCheckMs)));
+      }
     },
   },
   {
