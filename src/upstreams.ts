@@ -32,7 +32,7 @@ import type {
   UpstreamConfig,
 } from "./config.ts";
 import { agentCanUse } from "./access.ts";
-import { GoogleAccount, NeedsSetupError, SERVICE_NAMES, SERVICE_SCOPES, type GoogleEndpoints } from "./google/account.ts";
+import { GoogleAccount, NeedsSetupError, OPTIONAL_SERVICE_SCOPES, SERVICE_NAMES, SERVICE_SCOPES, type GoogleEndpoints } from "./google/account.ts";
 import { AUTH_META_KEY, TOKEN_META_KEY } from "./google/api.ts";
 import type { Layout } from "./layout.ts";
 import { type Logger, errorMessage, silentLogger } from "./log.ts";
@@ -787,7 +787,11 @@ export class UpstreamManager {
           accounts.set(config.account, account);
         }
         // Turned-off upstreams don't widen the sign-in.
-        if (config.enabled) account.addScopes(SERVICE_SCOPES[config.service]);
+        if (config.enabled) {
+          account.addScopes(SERVICE_SCOPES[config.service]);
+          const optional = OPTIONAL_SERVICE_SCOPES[config.service];
+          if (optional) account.addScopes(optional);
+        }
       }
       const connection = new UpstreamConnection(config, { ...deps, onChange: () => this.toolsMayHaveChanged() }, account);
       this.connections.set(config.id, connection);

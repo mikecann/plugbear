@@ -334,4 +334,5 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
 }
 
 export const GMAIL_SCOPES = [`${SCOPE_ROOT}gmail.readonly`, `${SCOPE_ROOT}gmail.compose`];
+export const GMAIL_OPTIONAL_SCOPES = [`${SCOPE_ROOT}gmail.modify`];
 export const CALENDAR_SCOPES = [`${SCOPE_ROOT}calendar.readonly`, `${SCOPE_ROOT}calendar.events`];

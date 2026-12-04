@@ -32,9 +32,17 @@ export const GOOGLE_ENDPOINTS: GoogleEndpoints = {
 const SCOPE_ROOT = "https://www.googleapis.com/auth/";
 
 export const SERVICE_SCOPES: Record<GoogleService, string[]> = {
-  // compose covers drafts and sending; no modify, as there are no label tools.
+  // Core scopes required for the upstream to start; existing sign-ins keep
+  // working when optional scopes below are added later.
   gmail: [`${SCOPE_ROOT}gmail.readonly`, `${SCOPE_ROOT}gmail.compose`],
   calendar: [`${SCOPE_ROOT}calendar.readonly`, `${SCOPE_ROOT}calendar.events`],
+};
+
+// Extra scopes asked for on new sign-ins and reconnects, without kicking out
+// already signed-in accounts that haven't re-consented yet.
+export const OPTIONAL_SERVICE_SCOPES: Partial<Record<GoogleService, string[]>> = {
+  // Needed for creating labels and applying/removing labels on threads.
+  gmail: [`${SCOPE_ROOT}gmail.modify`],
 };
 
 export const SERVICE_NAMES: Record<GoogleService, string> = { gmail: "Gmail", calendar: "Google Calendar" };

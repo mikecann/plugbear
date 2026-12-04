@@ -25,6 +25,39 @@ import {
 
 const MAX_BODY_CHARS = 20_000;
 const MAX_THREAD_CHARS = 60_000;
+const MAX_LABEL_NAME_CHARS = 200;
+const MAX_LABELS_PER_MODIFY = 20;
+// Never allow label modification to trash, spam-mark, or tamper with drafts/sent:
+// trash/delete are guarded separately by gateway policy.
+const FORBIDDEN_MUTATION_LABELS = new Set(["TRASH", "SPAM", "DRAFT", "SENT"]);
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+const MESSAGE_LIST_VISIBILITY = new Set(["show", "hide"]);
+const LABEL_LIST_VISIBILITY = new Set(["labelShow", "labelShowIfUnread", "labelHide"]);
+
+function labelIdList(args: Record<string, unknown>, key: string): string[] | undefined {
+  const value = args[key];
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new ArgError(`${key} must be a list of Gmail label ids.`);
+  }
+  const ids = [...new Set((value as string[]).map((item) => item.trim()).filter(Boolean))];
+  if (ids.length > MAX_LABELS_PER_MODIFY) {
+    throw new ArgError(`${key} takes at most ${MAX_LABELS_PER_MODIFY} label ids at a time.`);
+  }
+  for (const id of ids) {
+    if (FORBIDDEN_MUTATION_LABELS.has(id.toUpperCase())) {
+      throw new ArgError(`${key} cannot include system label ${id}.`);
+    }
+  }
+  return ids.length ? ids : undefined;
+}
+
+function withLabelScopeHint(error: unknown): never {
+  if (error instanceof GoogleApiError && error.status === 403 && /insufficient|scope/i.test(error.message)) {
+    throw new Error("Gmail label access isn't granted on this sign-in yet. Reconnect this Gmail account in Connectors to allow labels.");
+  }
+  throw error;
+}
 // How often wait_for_mail asks Gmail what changed (2 quota units a time).
 let mailWaitCheckMs = 5_000;
 export function setMailWaitCheckMs(ms: number): void {
@@ -637,7 +670,7 @@ export const gmailTools: ToolDef[] = [
   {
     name: "list_labels",
     title: "List Gmail labels",
-    description: "Lists the user's Gmail labels with their ids, for use in searches (label:name).",
+    description: "Lists the user's Gmail labels with their ids, for use in searches (label:name) and modify_thread_labels.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: true },
     async run(_args, ctx) {
@@ -647,6 +680,109 @@ export const gmailTools: ToolDef[] = [
         `${ctx.urls.gmail}/users/me/labels`,
       );
       return { labels: (result.labels ?? []).map(({ id, name, type }) => ({ id, name, type })) };
+    },
+  },
+  {
+    name: "create_label",
+    title: "Create a Gmail label",
+    description:
+      "Creates a user Gmail label (idempotent: returns the existing label if that exact name already exists). Supports nested labels (e.g. '🐻/Handled'), emoji, and Gmail's palette hex colors (backgroundColor + textColor).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Label display name, e.g. '🐻/Handled'." },
+        backgroundColor: { type: "string", description: "Hex color from Gmail's palette (requires textColor too), e.g. '#b9e4d0'." },
+        textColor: { type: "string", description: "Hex color from Gmail's palette (requires backgroundColor too), e.g. '#0b4f30'." },
+        messageListVisibility: { type: "string", enum: ["show", "hide"] },
+        labelListVisibility: { type: "string", enum: ["labelShow", "labelShowIfUnread", "labelHide"] },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    async run(args, ctx) {
+      const name = reqString(args, "name").trim();
+      if (name.length > MAX_LABEL_NAME_CHARS || /[\r\n]/.test(name)) {
+        throw new ArgError(`name must be one line of at most ${MAX_LABEL_NAME_CHARS} characters.`);
+      }
+      const backgroundColor = optString(args, "backgroundColor")?.trim();
+      const textColor = optString(args, "textColor")?.trim();
+      if (Boolean(backgroundColor) !== Boolean(textColor)) {
+        throw new ArgError("backgroundColor and textColor must be given together.");
+      }
+      if (backgroundColor && (!HEX_COLOR.test(backgroundColor) || !HEX_COLOR.test(textColor!))) {
+        throw new ArgError("backgroundColor and textColor must be #rrggbb hex strings.");
+      }
+      const messageListVisibility = optString(args, "messageListVisibility");
+      if (messageListVisibility && !MESSAGE_LIST_VISIBILITY.has(messageListVisibility)) {
+        throw new ArgError("messageListVisibility must be 'show' or 'hide'.");
+      }
+      const labelListVisibility = optString(args, "labelListVisibility");
+      if (labelListVisibility && !LABEL_LIST_VISIBILITY.has(labelListVisibility)) {
+        throw new ArgError("labelListVisibility must be 'labelShow', 'labelShowIfUnread', or 'labelHide'.");
+      }
+      type LabelItem = { id: string; name: string; type?: string };
+      const findExisting = async (): Promise<LabelItem | undefined> => {
+        const listed = await google<{ labels?: LabelItem[] }>(ctx, "GET", `${ctx.urls.gmail}/users/me/labels`);
+        return (listed.labels ?? []).find((l) => l.name === name);
+      };
+      const existing = await findExisting();
+      if (existing) return { id: existing.id, name: existing.name, type: existing.type ?? "user", created: false };
+      const body: Record<string, unknown> = {
+        name,
+        messageListVisibility: messageListVisibility ?? "show",
+        labelListVisibility: labelListVisibility ?? "labelShow",
+      };
+      if (backgroundColor && textColor) body.color = { backgroundColor, textColor };
+      try {
+        const created = await google<LabelItem>(ctx, "POST", `${ctx.urls.gmail}/users/me/labels`, body);
+        return { id: created.id, name: created.name, type: created.type ?? "user", created: true };
+      } catch (error) {
+        if (error instanceof GoogleApiError && error.status === 409) {
+          const raced = await findExisting();
+          if (raced) return { id: raced.id, name: raced.name, type: raced.type ?? "user", created: false };
+        }
+        withLabelScopeHint(error);
+      }
+    },
+  },
+  {
+    name: "modify_thread_labels",
+    title: "Add or remove labels on a Gmail thread",
+    description:
+      "Adds and/or removes Gmail labels on every message in a thread (by label id from list_labels or create_label). Cannot touch TRASH, SPAM, DRAFT or SENT.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string", description: "Gmail thread id." },
+        addLabelIds: { type: "array", items: { type: "string" }, description: "Label ids to add." },
+        removeLabelIds: { type: "array", items: { type: "string" }, description: "Label ids to remove." },
+      },
+      required: ["threadId"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    async run(args, ctx) {
+      const threadId = reqString(args, "threadId").trim();
+      const addLabelIds = labelIdList(args, "addLabelIds");
+      const removeLabelIds = labelIdList(args, "removeLabelIds");
+      if (!addLabelIds && !removeLabelIds) {
+        throw new ArgError("Give at least one label id in addLabelIds or removeLabelIds.");
+      }
+      const body: Record<string, string[]> = {};
+      if (addLabelIds) body.addLabelIds = addLabelIds;
+      if (removeLabelIds) body.removeLabelIds = removeLabelIds;
+      try {
+        const result = await google<{ id?: string }>(
+          ctx,
+          "POST",
+          `${ctx.urls.gmail}/users/me/threads/${enc(threadId)}/modify`,
+          body,
+        );
+        return { threadId: result.id ?? threadId, ok: true };
+      } catch (error) {
+        withLabelScopeHint(error);
+      }
     },
   },
   {

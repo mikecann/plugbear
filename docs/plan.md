@@ -305,7 +305,9 @@ this app" screen, which stays, since it's the owner's own unverified app.
   `openid email`, so the admin pages can show which Google account signed in
   (the same browser often has a work account too). The email is never in
   `/health` or the logs.
-- Scopes: Gmail `gmail.readonly`, `gmail.compose`; Calendar
+- Scopes: Gmail `gmail.readonly`, `gmail.compose` (plus optional `gmail.modify`
+  asked on new sign-ins and reconnects for label tools, without kicking out
+  existing sign-ins); Calendar
   `calendar.readonly`, `calendar.events`. If the owner unticks one service on
   Google's consent screen, that upstream stays signed out ("Google didn't
   grant access to ...") and the other works.
@@ -330,8 +332,9 @@ this app" screen, which stays, since it's the owner's own unverified app.
   protocol, started with `--max-old-space-size=64`, only once the account
   is signed in. It calls `gmail.googleapis.com` and
   `www.googleapis.com/calendar/v3` only, with redirects refused.
-- Tools. Gmail: `search_threads`, `get_thread`, `get_message`,
-  `list_labels`, `create_draft`, `update_draft`, `send_message` (`to`,
+- Tools. Gmail: `search_threads`, `get_thread`, `get_message`, `wait_for_mail`,
+  `list_labels`, `create_label`, `modify_thread_labels` (refuses `TRASH`,
+  `SPAM`, `DRAFT` and `SENT`), `create_draft`, `update_draft`, `send_message` (`to`,
   `cc`, `bcc` lists, `replyToMessageId` threads a reply). No "send draft":
   its approval page would show only a draft id. `update_draft` replaces the
   whole draft (PUT) and keeps its thread, reply headers and subject.

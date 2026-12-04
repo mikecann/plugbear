@@ -330,3 +330,74 @@ describe("Gmail wait_for_mail", () => {
     }
   });
 });
+
+describe("Gmail label tools", () => {
+  it("creates user labels idempotently (including emoji and colors) and handles 409 races", async () => {
+    const labels: { id: string; name: string; type: string; color?: { backgroundColor: string; textColor: string } }[] = [
+      { id: "INBOX", name: "INBOX", type: "system" },
+    ];
+    let raceOnce = true;
+    const posted: Record<string, unknown>[] = [];
+    const google = await tinyGoogle((method, path, body) => {
+      if (path === "/gmail/v1/users/me/labels" && method === "GET") return [200, { labels }];
+      if (path === "/gmail/v1/users/me/labels" && method === "POST") {
+        const b = body as { name: string; color?: { backgroundColor: string; textColor: string } };
+        posted.push(b);
+        if (b.name === "🐻/Race" && raceOnce) {
+          raceOnce = false;
+          labels.push({ id: "Label_race", name: b.name, type: "user" });
+          return [409, { error: { message: "Label name exists or conflicts" } }];
+        }
+        const created = { id: `Label_${labels.length}`, name: b.name, type: "user", ...(b.color ? { color: b.color } : {}) };
+        labels.push(created);
+        return [200, created];
+      }
+      return [404, {}];
+    });
+    try {
+      const createLabel = tool(gmailTools, "create_label");
+      const first = await createLabel.run({ name: "🐻/Handled", backgroundColor: "#b9e4d0", textColor: "#0b4f30" }, google.ctx);
+      assert.deepEqual(first, { id: "Label_1", name: "🐻/Handled", type: "user", created: true });
+      assert.deepEqual(posted[0]?.color, { backgroundColor: "#b9e4d0", textColor: "#0b4f30" });
+      // Calling again with the same name returns the existing label without posting.
+      const again = await createLabel.run({ name: "🐻/Handled" }, google.ctx);
+      assert.deepEqual(again, { id: "Label_1", name: "🐻/Handled", type: "user", created: false });
+      assert.equal(posted.length, 1);
+      // A 409 conflict falls back to listing and returning the raced label.
+      const raced = await createLabel.run({ name: "🐻/Race" }, google.ctx);
+      assert.deepEqual(raced, { id: "Label_race", name: "🐻/Race", type: "user", created: false });
+      // Rejects partial or invalid colors.
+      await assert.rejects(() => createLabel.run({ name: "X", backgroundColor: "#b9e4d0" }, google.ctx), /together/);
+      await assert.rejects(() => createLabel.run({ name: "X", backgroundColor: "green", textColor: "#000000" }, google.ctx), /hex/);
+    } finally {
+      google.close();
+    }
+  });
+
+  it("modifies thread labels, blocks TRASH/SPAM/DRAFT/SENT, and hints on 403 insufficient scope", async () => {
+    const calls: { path: string; body: unknown }[] = [];
+    let denyScope = false;
+    const google = await tinyGoogle((method, path, body) => {
+      if (method === "POST" && path.endsWith("/modify")) {
+        if (denyScope) return [403, { error: { message: "Request had insufficient authentication scopes." } }];
+        calls.push({ path, body });
+        return [200, { id: "t1" }];
+      }
+      return [404, {}];
+    });
+    try {
+      const modify = tool(gmailTools, "modify_thread_labels");
+      const res = await modify.run({ threadId: "t1", addLabelIds: ["Label_1"], removeLabelIds: ["Label_2"] }, google.ctx);
+      assert.deepEqual(res, { threadId: "t1", ok: true });
+      assert.deepEqual(calls, [{ path: "/gmail/v1/users/me/threads/t1/modify", body: { addLabelIds: ["Label_1"], removeLabelIds: ["Label_2"] } }]);
+      await assert.rejects(() => modify.run({ threadId: "t1" }, google.ctx), /at least one/i);
+      await assert.rejects(() => modify.run({ threadId: "t1", addLabelIds: ["TRASH"] }, google.ctx), /cannot include system label/i);
+      await assert.rejects(() => modify.run({ threadId: "t1", addLabelIds: ["spam"] }, google.ctx), /cannot include system label/i);
+      await assert.rejects(() => modify.run({ threadId: "t1", removeLabelIds: ["SENT"] }, google.ctx), /cannot include system label/i);
+      denyScope = true;
+      await assert.rejects(() => modify.run({ threadId: "t1", addLabelIds: ["Label_1"] }, google.ctx), /Reconnect this Gmail account/);
+    } finally {
+      google.close();
+    }
+  });
+});

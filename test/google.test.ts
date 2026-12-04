@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { CALENDAR_SCOPES, FAKE_CLIENT, FAKE_EMAIL, GMAIL_SCOPES, type FakeGoogle, startFakeGoogle } from "./fixtures/fakeGoogle.ts";
+import { CALENDAR_SCOPES, FAKE_CLIENT, FAKE_EMAIL, GMAIL_OPTIONAL_SCOPES, GMAIL_SCOPES, type FakeGoogle, startFakeGoogle } from "./fixtures/fakeGoogle.ts";
 import {
   type Gateway,
   adminHeaders,
@@ -152,7 +152,7 @@ describe("Gmail and Google Calendar", () => {
     assert.equal(params.get("redirect_uri"), `${gateway.url}/oauth/callback`);
     assert.equal(params.get("code_challenge_method"), "S256");
     assert.ok((params.get("state") ?? "").length >= 32);
-    assert.deepEqual(new Set(params.get("scope")!.split(" ")), new Set(["openid", "email", ...GMAIL_SCOPES, ...CALENDAR_SCOPES]));
+    assert.deepEqual(new Set(params.get("scope")!.split(" ")), new Set(["openid", "email", ...GMAIL_SCOPES, ...GMAIL_OPTIONAL_SCOPES, ...CALENDAR_SCOPES]));
     assert.equal(google.stats.codeExchanges, 1);
 
     assert.equal(state("gmail"), "ready");
@@ -166,7 +166,7 @@ describe("Gmail and Google Calendar", () => {
 
     const statuses = await health();
     assert.equal(statuses.gmail!.state, "connected");
-    assert.equal(statuses.gmail!.tools, 8);
+    assert.equal(statuses.gmail!.tools, 10);
     assert.equal(statuses.gcal!.tools, 5);
     // /health is open on the tailnet: no email, no tokens.
     const raw = await (await fetch(`${gateway.url}/health`)).text();
@@ -186,6 +186,8 @@ describe("Gmail and Google Calendar", () => {
       "gmail__get_message",
       "gmail__wait_for_mail",
       "gmail__list_labels",
+      "gmail__create_label",
+      "gmail__modify_thread_labels",
       "gmail__create_draft",
       "gmail__update_draft",
       "gmail__send_message",
