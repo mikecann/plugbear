@@ -7,6 +7,7 @@
 
 import {
   ArgError,
+  type ToolContext,
   type ToolDef,
   addressList,
   cut,
@@ -108,7 +109,11 @@ const eventProperties = {
   summary: { type: "string", description: "Title." },
   start: { type: "string", description: `Start. ${timeDescription}` },
   end: { type: "string", description: `End. ${timeDescription} For all day, the day after the last day.` },
-  timeZone: { type: "string", description: "IANA time zone for local times, like Europe/Lisbon." },
+  timeZone: {
+    type: "string",
+    description:
+      "IANA time zone for local times, like Europe/Lisbon. A repeating event with a time needs one, so without it that uses the calendar's.",
+  },
   description: { type: "string", description: "Notes." },
   location: { type: "string", description: "Where." },
   attendees: {
@@ -116,11 +121,48 @@ const eventProperties = {
     items: { type: "string" },
     description: "Guests' email addresses. Events with guests may wait for the user's approval, depending on the gateway's policy.",
   },
+  recurrence: {
+    type: "array",
+    items: { type: "string" },
+    minItems: 1,
+    description:
+      "Makes it repeat: RFC 5545 RRULE, RDATE and EXDATE lines, like [\"RRULE:FREQ=MONTHLY;BYMONTHDAY=4\"] or [\"RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=10\"]. start is the first one. On a change it replaces the whole rule; to stop a series, add UNTIL or COUNT.",
+  },
   notifyGuests: {
     type: "boolean",
     description: "Email the guests about it (default true when there are attendees).",
   },
 };
+
+const RECURRENCE_LINE = /^(RRULE|EXRULE|RDATE|EXDATE)[:;]/i;
+
+/** RFC 5545 lines for Google's recurrence field, passed through as they are. */
+export function recurrenceList(args: Record<string, unknown>): string[] | undefined {
+  const value = args.recurrence;
+  if (value === undefined || value === null) return undefined;
+  const lines = typeof value === "string" ? [value] : value;
+  if (!Array.isArray(lines) || lines.length === 0 || lines.some((line) => typeof line !== "string")) {
+    throw new ArgError("recurrence must be a list of RFC 5545 lines, like [\"RRULE:FREQ=MONTHLY;BYMONTHDAY=4\"].");
+  }
+  const trimmed = (lines as string[]).map((line) => line.trim());
+  for (const line of trimmed) {
+    if (!RECURRENCE_LINE.test(line) || /[\r\n]/.test(line)) {
+      throw new ArgError(`recurrence lines start with RRULE:, RDATE: or EXDATE:, not ${JSON.stringify(line.slice(0, 100))}.`);
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Google expands a repeating event with a time in its time zone, and refuses
+ * one without ("Missing time zone definition for start time"), so a
+ * repeating event that has none gets the calendar's.
+ */
+async function calendarTimeZone(ctx: ToolContext, calendarId: string): Promise<string> {
+  const calendar = await google<{ timeZone?: string }>(ctx, "GET", `${ctx.urls.calendar}/calendars/${enc(calendarId)}`);
+  if (!calendar.timeZone) throw new ArgError("A repeating event with a time needs a timeZone, like Europe/Lisbon.");
+  return calendar.timeZone;
+}
 
 function eventBody(args: Record<string, unknown>, requireTimes: boolean): Partial<CalendarEvent> {
   const timeZone = optString(args, "timeZone");
@@ -141,6 +183,8 @@ function eventBody(args: Record<string, unknown>, requireTimes: boolean): Partia
   if (start) body.start = time(start, "start");
   if (end) body.end = time(end, "end");
   if (attendees) body.attendees = attendees.map((email) => ({ email }));
+  const recurrence = recurrenceList(args);
+  if (recurrence) body.recurrence = recurrence;
   return body;
 }
 
@@ -253,6 +297,11 @@ export const calendarTools: ToolDef[] = [
       const calendarId = optString(args, "calendarId") ?? "primary";
       reqString(args, "summary");
       const body = eventBody(args, true);
+      if (body.recurrence && body.start?.dateTime && !body.start.timeZone) {
+        const timeZone = await calendarTimeZone(ctx, calendarId);
+        body.start = { ...body.start, timeZone };
+        body.end = { ...body.end, timeZone };
+      }
       const event = await google<CalendarEvent>(
         ctx,
         "POST",
@@ -301,6 +350,16 @@ export const calendarTools: ToolDef[] = [
           ...kept.filter((attendee) => !named.has(attendee.email?.toLowerCase())),
           ...body.attendees.map((attendee) => byEmail.get(attendee.email?.toLowerCase()) ?? attendee),
         ];
+      }
+      // Making it repeat, or moving a repeating event to a time, needs a time
+      // zone that start and end don't have yet.
+      const repeats = Boolean(body.recurrence ?? current.recurrence?.length);
+      const timed = body.start ? Boolean(body.start.dateTime) : Boolean(current.start?.dateTime);
+      const zoned = body.start?.timeZone || (current.start?.dateTime && current.start.timeZone && current.end?.timeZone);
+      if (repeats && timed && !zoned) {
+        const timeZone = optString(args, "timeZone") ?? (await calendarTimeZone(ctx, calendarId));
+        body.start = { ...body.start, timeZone };
+        body.end = { ...body.end, timeZone };
       }
       const event = await google<CalendarEvent>(
         ctx,

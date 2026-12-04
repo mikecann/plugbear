@@ -23,7 +23,13 @@ type Event = {
   end?: EventTime;
   attendees?: { email: string; self?: boolean; responseStatus?: string }[];
   description?: string;
+  recurrence?: string[];
 };
+
+/** Like Google: a repeating event with a time needs a time zone. */
+const missingTimeZone = (event: Partial<Event>) =>
+  Boolean(event.recurrence?.length) &&
+  (["start", "end"] as const).some((key) => event[key]?.dateTime && !event[key]?.timeZone);
 
 export type FakeGoogle = {
   url: string;
@@ -263,9 +269,13 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
     if (path === "/calendar/v3/users/me/calendarList") {
       return json(res, 200, { items: [{ id: FAKE_EMAIL, summary: "Sam", primary: true, accessRole: "owner", timeZone: "Europe/Lisbon" }] });
     }
+    if (/^\/calendar\/v3\/calendars\/[^/]+$/.test(path) && method === "GET") {
+      return json(res, 200, { id: FAKE_EMAIL, summary: "Sam", timeZone: "Europe/Lisbon" });
+    }
     if ((match = /^\/calendar\/v3\/calendars\/([^/]+)\/events$/.exec(path))) {
       if (method === "POST") {
         const body = JSON.parse(await readText(req)) as Event;
+        if (missingTimeZone(body)) return json(res, 400, { error: { code: 400, message: "Missing time zone definition for start time." } });
         const event = { ...body, id: `e${fake.events.size + 1}` };
         fake.events.set(event.id, event);
         return json(res, 200, event);
@@ -288,6 +298,7 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
           if (time.date && time.dateTime) return json(res, 400, { error: { code: 400, message: `Invalid ${key} time.` } });
           merged[key] = time;
         }
+        if (missingTimeZone(merged)) return json(res, 400, { error: { code: 400, message: "Missing time zone definition for start time." } });
         Object.assign(event, merged);
       }
       return json(res, 200, event);

@@ -391,6 +391,75 @@ describe("Gmail and Google Calendar", () => {
     await client.close();
   });
 
+  it("makes events repeat, giving one with a time the calendar's time zone", async () => {
+    const client = await legacyClient(gateway, "codex");
+    const tools = (await client.listTools()).tools;
+    for (const name of ["gcal__create_event", "gcal__update_event"]) {
+      const schema = tools.find((tool) => tool.name === name)!.inputSchema as { properties: Record<string, { type: string }> };
+      assert.equal(schema.properties.recurrence?.type, "array");
+    }
+    const create = async (args: Record<string, unknown>) => {
+      const result = await client.callTool({ name: "gcal__create_event", arguments: { summary: "Rent", ...args } });
+      assert.equal(result.isError, undefined, textOf(result));
+      const eventId = JSON.parse(textOf(result)).eventId as string;
+      return { result: JSON.parse(textOf(result)), stored: google.events.get(eventId)!, eventId };
+    };
+    const update = (args: Record<string, unknown>) => client.callTool({ name: "gcal__update_event", arguments: args });
+
+    // All day, monthly on the 4th: no time zone needed.
+    const monthly = await create({ start: "2026-12-04", end: "2026-12-05", recurrence: ["RRULE:FREQ=MONTHLY;BYMONTHDAY=4"] });
+    assert.deepEqual(monthly.stored.start, { date: "2026-12-04" });
+    assert.deepEqual(monthly.stored.recurrence, ["RRULE:FREQ=MONTHLY;BYMONTHDAY=4"]);
+    assert.deepEqual(monthly.result.recurrence, ["RRULE:FREQ=MONTHLY;BYMONTHDAY=4"]);
+
+    // A time with an offset and no timeZone gets the calendar's; a given one is kept.
+    const weekly = await create({
+      start: "2026-12-07T09:00:00+00:00",
+      end: "2026-12-07T09:30:00+00:00",
+      recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO", "EXDATE;TZID=Europe/Lisbon:20261228T090000"],
+    });
+    assert.deepEqual(weekly.stored.start, { dateTime: "2026-12-07T09:00:00+00:00", timeZone: "Europe/Lisbon" });
+    assert.deepEqual(weekly.stored.end, { dateTime: "2026-12-07T09:30:00+00:00", timeZone: "Europe/Lisbon" });
+    const perth = await create({
+      start: "2026-12-07T09:00:00",
+      end: "2026-12-07T10:00:00",
+      timeZone: "Australia/Perth",
+      recurrence: ["RRULE:FREQ=DAILY;COUNT=5"],
+    });
+    assert.equal(perth.stored.start!.timeZone, "Australia/Perth");
+
+    // A one-off event still needs no time zone.
+    const once = await create({ start: "2026-12-08T09:00:00+00:00", end: "2026-12-08T10:00:00+00:00" });
+    assert.deepEqual(once.stored.start, { dateTime: "2026-12-08T09:00:00+00:00" });
+    assert.equal(once.stored.recurrence, undefined);
+
+    // Making it repeat later adds the time zone it lacks, the given one first.
+    const repeated = await update({ eventId: once.eventId, recurrence: ["RRULE:FREQ=WEEKLY"], timeZone: "Australia/Perth" });
+    assert.equal(repeated.isError, undefined, textOf(repeated));
+    assert.deepEqual(google.patches.at(-1)!.body, {
+      recurrence: ["RRULE:FREQ=WEEKLY"],
+      start: { timeZone: "Australia/Perth" },
+      end: { timeZone: "Australia/Perth" },
+    });
+    assert.deepEqual(once.stored.start, { dateTime: "2026-12-08T09:00:00+00:00", timeZone: "Australia/Perth" });
+    const another = await create({ start: "2026-12-09T09:00:00+00:00", end: "2026-12-09T10:00:00+00:00" });
+    assert.equal((await update({ eventId: another.eventId, recurrence: ["RRULE:FREQ=WEEKLY"] })).isError, undefined);
+    assert.equal(another.stored.start!.timeZone, "Europe/Lisbon");
+    // An event that already has one keeps it.
+    assert.equal((await update({ eventId: weekly.eventId, recurrence: ["RRULE:FREQ=WEEKLY;COUNT=4"] })).isError, undefined);
+    assert.deepEqual(google.patches.at(-1)!.body, { recurrence: ["RRULE:FREQ=WEEKLY;COUNT=4"] });
+
+    // Anything that isn't an RFC 5545 line, or an empty list, is refused before Google.
+    const patches = google.patches.length;
+    const bare = await update({ eventId: monthly.eventId, recurrence: ["FREQ=MONTHLY"] });
+    assert.equal(bare.isError, true);
+    assert.match(textOf(bare), /recurrence lines start with RRULE:/);
+    const empty = await update({ eventId: monthly.eventId, recurrence: [] });
+    assert.equal(empty.isError, true);
+    assert.equal(google.patches.length, patches);
+    await client.close();
+  });
+
   it("refreshes the access token when it expires or Google refuses it", async () => {
     const client = await legacyClient(gateway, "codex");
     const before = google.stats.refreshes;
