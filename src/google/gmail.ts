@@ -747,6 +747,68 @@ export const gmailTools: ToolDef[] = [
     },
   },
   {
+    name: "update_label",
+    title: "Update a Gmail label",
+    description:
+      "Renames or recolors an existing user Gmail label in place (by label id from list_labels), keeping all threads that already have it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        labelId: { type: "string", description: "Gmail label id from list_labels." },
+        name: { type: "string", description: "New display name, e.g. '🐻 Handled'." },
+        backgroundColor: { type: "string", description: "Hex color from Gmail's palette (requires textColor too), e.g. '#b9e4d0'." },
+        textColor: { type: "string", description: "Hex color from Gmail's palette (requires backgroundColor too), e.g. '#0b4f30'." },
+        messageListVisibility: { type: "string", enum: ["show", "hide"] },
+        labelListVisibility: { type: "string", enum: ["labelShow", "labelShowIfUnread", "labelHide"] },
+      },
+      required: ["labelId"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    async run(args, ctx) {
+      const labelId = reqString(args, "labelId").trim();
+      const name = optString(args, "name")?.trim();
+      if (name !== undefined && (!name || name.length > MAX_LABEL_NAME_CHARS || /[\r\n]/.test(name))) {
+        throw new ArgError(`name must be one line of at most ${MAX_LABEL_NAME_CHARS} characters.`);
+      }
+      const backgroundColor = optString(args, "backgroundColor")?.trim();
+      const textColor = optString(args, "textColor")?.trim();
+      if (Boolean(backgroundColor) !== Boolean(textColor)) {
+        throw new ArgError("backgroundColor and textColor must be given together.");
+      }
+      if (backgroundColor && (!HEX_COLOR.test(backgroundColor) || !HEX_COLOR.test(textColor!))) {
+        throw new ArgError("backgroundColor and textColor must be #rrggbb hex strings.");
+      }
+      const messageListVisibility = optString(args, "messageListVisibility");
+      if (messageListVisibility && !MESSAGE_LIST_VISIBILITY.has(messageListVisibility)) {
+        throw new ArgError("messageListVisibility must be 'show' or 'hide'.");
+      }
+      const labelListVisibility = optString(args, "labelListVisibility");
+      if (labelListVisibility && !LABEL_LIST_VISIBILITY.has(labelListVisibility)) {
+        throw new ArgError("labelListVisibility must be 'labelShow', 'labelShowIfUnread', or 'labelHide'.");
+      }
+      const body: Record<string, unknown> = {};
+      if (name) body.name = name;
+      if (backgroundColor && textColor) body.color = { backgroundColor, textColor };
+      if (messageListVisibility) body.messageListVisibility = messageListVisibility;
+      if (labelListVisibility) body.labelListVisibility = labelListVisibility;
+      if (Object.keys(body).length === 0) {
+        throw new ArgError("Provide at least one field to update (name, backgroundColor/textColor, messageListVisibility, or labelListVisibility).");
+      }
+      try {
+        const updated = await google<{ id: string; name: string; type?: string }>(
+          ctx,
+          "PATCH",
+          `${ctx.urls.gmail}/users/me/labels/${encodeURIComponent(labelId)}`,
+          body,
+        );
+        return { id: updated.id, name: updated.name, type: updated.type ?? "user" };
+      } catch (error) {
+        withLabelScopeHint(error);
+      }
+    },
+  },
+  {
     name: "modify_thread_labels",
     title: "Add or remove labels on a Gmail thread",
     description:

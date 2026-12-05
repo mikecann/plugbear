@@ -333,7 +333,7 @@ this app" screen, which stays, since it's the owner's own unverified app.
   is signed in. It calls `gmail.googleapis.com` and
   `www.googleapis.com/calendar/v3` only, with redirects refused.
 - Tools. Gmail: `search_threads`, `get_thread`, `get_message`, `wait_for_mail`,
-  `list_labels`, `create_label`, `modify_thread_labels` (refuses `TRASH`,
+  `list_labels`, `create_label`, `update_label`, `modify_thread_labels` (refuses `TRASH`,
   `SPAM`, `DRAFT` and `SENT`), `create_draft`, `update_draft`, `send_message` (`to`,
   `cc`, `bcc` lists, `replyToMessageId` threads a reply). No "send draft":
   its approval page would show only a draft id. `update_draft` replaces the

@@ -374,6 +374,41 @@ describe("Gmail label tools", () => {
     }
   });
 
+  it("updates a Gmail label in place and validates arguments", async () => {
+    const patches: { path: string; body: unknown }[] = [];
+    let denyScope = false;
+    const google = await tinyGoogle((method, path, body) => {
+      if (method === "PATCH" && path.startsWith("/gmail/v1/users/me/labels/")) {
+        if (denyScope) return [403, { error: { message: "Request had insufficient authentication scopes." } }];
+        patches.push({ path, body });
+        const b = (body ?? {}) as { name?: string };
+        return [200, { id: "Label_1", name: b.name ?? "🐻 Handled", type: "user" }];
+      }
+      return [404, {}];
+    });
+    try {
+      const updateLabel = tool(gmailTools, "update_label");
+      const res = await updateLabel.run(
+        { labelId: "Label_1", name: "🐻 Handled", backgroundColor: "#b9e4d0", textColor: "#0b4f30" },
+        google.ctx,
+      );
+      assert.deepEqual(res, { id: "Label_1", name: "🐻 Handled", type: "user" });
+      assert.deepEqual(patches, [
+        {
+          path: "/gmail/v1/users/me/labels/Label_1",
+          body: { name: "🐻 Handled", color: { backgroundColor: "#b9e4d0", textColor: "#0b4f30" } },
+        },
+      ]);
+      await assert.rejects(() => updateLabel.run({ labelId: "Label_1" }, google.ctx), /at least one/i);
+      await assert.rejects(() => updateLabel.run({ labelId: "Label_1", backgroundColor: "#b9e4d0" }, google.ctx), /together/);
+      await assert.rejects(() => updateLabel.run({ labelId: "Label_1", name: "a\nb" }, google.ctx), /one line/);
+      denyScope = true;
+      await assert.rejects(() => updateLabel.run({ labelId: "Label_1", name: "🐻 Handled" }, google.ctx), /Reconnect this Gmail account/);
+    } finally {
+      google.close();
+    }
+  });
+
   it("modifies thread labels, blocks TRASH/SPAM/DRAFT/SENT, and hints on 403 insufficient scope", async () => {
     const calls: { path: string; body: unknown }[] = [];
     let denyScope = false;

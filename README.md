@@ -336,7 +336,7 @@ in. If you untick Calendar, Gmail works and Calendar stays signed out.
 
 Tools: `gmail__search_threads`, `get_thread`, `get_message`, `wait_for_mail`
 (waits up to 100 seconds for new inbox mail, for mail watchers), `list_labels`,
-`create_label`, `modify_thread_labels`, `create_draft`, `update_draft`,
+`create_label`, `update_label`, `modify_thread_labels`, `create_draft`, `update_draft`,
 `send_message` (asks you), and
 `gcal__list_calendars`, `list_events`, `get_event`, `create_event` and
 `update_event` (ask you when there are guests).
