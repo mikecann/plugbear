@@ -402,6 +402,7 @@ describe("Gmail label tools", () => {
       await assert.rejects(() => updateLabel.run({ labelId: "Label_1" }, google.ctx), /at least one/i);
       await assert.rejects(() => updateLabel.run({ labelId: "Label_1", backgroundColor: "#b9e4d0" }, google.ctx), /together/);
       await assert.rejects(() => updateLabel.run({ labelId: "Label_1", name: "🐻 Handled", backgroundColor: " ", textColor: " " }, google.ctx), /hex/);
+      await assert.rejects(() => updateLabel.run({ labelId: "Label_1", name: "🐻 Handled", backgroundColor: "", textColor: "" }, google.ctx), /hex/);
       await assert.rejects(() => updateLabel.run({ labelId: "Label_1", name: "a\nb" }, google.ctx), /one line/);
       denyScope = true;
       await assert.rejects(() => updateLabel.run({ labelId: "Label_1", name: "🐻 Handled" }, google.ctx), /Reconnect this Gmail account/);

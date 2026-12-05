@@ -771,8 +771,12 @@ export const gmailTools: ToolDef[] = [
       if (name !== undefined && (!name || name.length > MAX_LABEL_NAME_CHARS || /[\r\n]/.test(name))) {
         throw new ArgError(`name must be one line of at most ${MAX_LABEL_NAME_CHARS} characters.`);
       }
-      const backgroundColor = optString(args, "backgroundColor")?.trim();
-      const textColor = optString(args, "textColor")?.trim();
+      const rawBg = args.backgroundColor;
+      const rawFg = args.textColor;
+      if (rawBg !== undefined && rawBg !== null && typeof rawBg !== "string") throw new ArgError("backgroundColor must be a string.");
+      if (rawFg !== undefined && rawFg !== null && typeof rawFg !== "string") throw new ArgError("textColor must be a string.");
+      const backgroundColor = typeof rawBg === "string" ? rawBg.trim() : undefined;
+      const textColor = typeof rawFg === "string" ? rawFg.trim() : undefined;
       if ((backgroundColor !== undefined) !== (textColor !== undefined)) {
         throw new ArgError("backgroundColor and textColor must be given together.");
       }
