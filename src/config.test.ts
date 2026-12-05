@@ -46,7 +46,7 @@ describe("shipped examples", () => {
 
   it("starts with the default policy", () => {
     assert.equal(config.policy.default, "allow");
-    assert.equal(config.policy.rules.length, 10);
+    assert.equal(config.policy.rules.length, 11);
   });
 });
 
@@ -69,7 +69,7 @@ describe("config files", () => {
     );
     assert.equal(config.agents[0]!.client?.configDir, "~/.claude-work");
     assert.equal(config.upstreams.length, 6);
-    assert.equal(config.policy.rules.length, 10);
+    assert.equal(config.policy.rules.length, 11);
   });
 
   it("names the file that's wrong", () => {
