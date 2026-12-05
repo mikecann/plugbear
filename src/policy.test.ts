@@ -44,6 +44,8 @@ describe("default policy", () => {
       "drive__share_file",
       "drive__update_permissions",
       "cal__invite_guest",
+      "gmail__update_label",
+      "gmailwork__update_label",
     ]) {
       assert.equal(action(defaults, tool), "ask", tool);
     }

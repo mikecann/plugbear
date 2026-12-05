@@ -773,10 +773,10 @@ export const gmailTools: ToolDef[] = [
       }
       const backgroundColor = optString(args, "backgroundColor")?.trim();
       const textColor = optString(args, "textColor")?.trim();
-      if (Boolean(backgroundColor) !== Boolean(textColor)) {
+      if ((backgroundColor !== undefined) !== (textColor !== undefined)) {
         throw new ArgError("backgroundColor and textColor must be given together.");
       }
-      if (backgroundColor && (!HEX_COLOR.test(backgroundColor) || !HEX_COLOR.test(textColor!))) {
+      if (backgroundColor !== undefined && (!HEX_COLOR.test(backgroundColor) || !HEX_COLOR.test(textColor!))) {
         throw new ArgError("backgroundColor and textColor must be #rrggbb hex strings.");
       }
       const messageListVisibility = optString(args, "messageListVisibility");
