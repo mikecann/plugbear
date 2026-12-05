@@ -766,29 +766,31 @@ export const gmailTools: ToolDef[] = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async run(args, ctx) {
+      const rawStr = (key: string): string | undefined => {
+        const value = args[key];
+        if (value === undefined || value === null) return undefined;
+        if (typeof value !== "string") throw new ArgError(`${key} must be a string.`);
+        return value;
+      };
       const labelId = reqString(args, "labelId").trim();
-      const name = optString(args, "name")?.trim();
+      const name = rawStr("name")?.trim();
       if (name !== undefined && (!name || name.length > MAX_LABEL_NAME_CHARS || /[\r\n]/.test(name))) {
         throw new ArgError(`name must be one line of at most ${MAX_LABEL_NAME_CHARS} characters.`);
       }
-      const rawBg = args.backgroundColor;
-      const rawFg = args.textColor;
-      if (rawBg !== undefined && rawBg !== null && typeof rawBg !== "string") throw new ArgError("backgroundColor must be a string.");
-      if (rawFg !== undefined && rawFg !== null && typeof rawFg !== "string") throw new ArgError("textColor must be a string.");
-      const backgroundColor = typeof rawBg === "string" ? rawBg.trim() : undefined;
-      const textColor = typeof rawFg === "string" ? rawFg.trim() : undefined;
+      const backgroundColor = rawStr("backgroundColor")?.trim();
+      const textColor = rawStr("textColor")?.trim();
       if ((backgroundColor !== undefined) !== (textColor !== undefined)) {
         throw new ArgError("backgroundColor and textColor must be given together.");
       }
       if (backgroundColor !== undefined && (!HEX_COLOR.test(backgroundColor) || !HEX_COLOR.test(textColor!))) {
         throw new ArgError("backgroundColor and textColor must be #rrggbb hex strings.");
       }
-      const messageListVisibility = optString(args, "messageListVisibility");
-      if (messageListVisibility && !MESSAGE_LIST_VISIBILITY.has(messageListVisibility)) {
+      const messageListVisibility = rawStr("messageListVisibility");
+      if (messageListVisibility !== undefined && !MESSAGE_LIST_VISIBILITY.has(messageListVisibility)) {
         throw new ArgError("messageListVisibility must be 'show' or 'hide'.");
       }
-      const labelListVisibility = optString(args, "labelListVisibility");
-      if (labelListVisibility && !LABEL_LIST_VISIBILITY.has(labelListVisibility)) {
+      const labelListVisibility = rawStr("labelListVisibility");
+      if (labelListVisibility !== undefined && !LABEL_LIST_VISIBILITY.has(labelListVisibility)) {
         throw new ArgError("labelListVisibility must be 'labelShow', 'labelShowIfUnread', or 'labelHide'.");
       }
       const body: Record<string, unknown> = {};
