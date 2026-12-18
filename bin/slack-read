@@ -1,13 +1,15 @@
 #!/bin/zsh
-# slack-read: read Slack through Codex's Slack app, for agents that have no Slack connector.
+# slack-read: read Slack through Codex's Slack app, for what a Slack connector can't see.
 #
 #   slack-read <slack link>          the message or thread, every reply, with names and times
 #   slack-read <question>            searches Slack and answers with links
 #   slack-read <link> <question>     answers a question about that thread
 #
-# Why this exists: Connectors has no Slack upstream, because a work Slack usually
-# needs an admin to approve a custom app. Codex's own Slack app is already signed
-# in, so this asks a one-off `codex exec` to do the reading and prints its answer.
+# Use a Slack connector (slack__ tools) first when you have one: it's faster.
+# This is for DMs, private channels and searches across everything, which a
+# public-channel app can't reach. It can't show attached images either.
+# Codex's own Slack app is already signed in, so this asks a one-off
+# `codex exec` to do the reading and prints its answer.
 #
 # It can't post. Codex's app approval mode "auto" runs read-only tools by itself
 # and asks before anything else; `codex exec` never asks, so every write (send,

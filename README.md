@@ -360,10 +360,12 @@ picture of each image.
 
 ## Slack (through Codex)
 
-The gateway has no Slack upstream: a work Slack usually needs an admin to
-approve a custom app. If Codex's Slack app is signed in on the same Mac,
-`bin/slack-read` borrows it instead, so any agent can read Slack from a
-shell:
+If your workspace lets you install your own Slack app, add Slack's MCP
+server as an upstream like any other and use that first. Slack's user
+scopes for public channels are enough for reading, searching and drafts.
+For what that app can't see (DMs, private channels), or a workspace where
+custom apps need an admin, `bin/slack-read` borrows Codex's Slack app when
+it's signed in on the same Mac, so any agent can read Slack from a shell:
 
 ```sh
 ln -s "$PWD/bin/slack-read" ~/.local/bin/slack-read
